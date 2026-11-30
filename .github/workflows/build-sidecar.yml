@@ -47,3 +47,4 @@ jobs:
           name: jwt-analysis-${{ matrix.target }}
           path: dist/${{ matrix.executable }}
           if-no-files-found: error
+          retention-days: 7
