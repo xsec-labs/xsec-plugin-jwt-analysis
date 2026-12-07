@@ -84,15 +84,22 @@ function job(overrides = {}) {
   };
 }
 
+// The Desktop host hands an MCP-bound method the tool's CallToolResult unchanged: the business object
+// in structuredContent and the same object as JSON text. Plugin config methods are host methods and
+// return plain values.
+function toolResult(value) {
+  return { content: [{ type: "text", text: JSON.stringify(value) }], structuredContent: value, isError: false };
+}
+
 // Answers the host RPCs the frontend calls and records every call for the checks.
 function fakeHost(overrides = {}) {
   const replies = {
-    "xsec.jwt-analysis.diagnostics": () => ({ sidecar: "ready", jwt_tool_version: "0.4.2" }),
-    "xsec.jwt-analysis.jobs.list": () => ({ items: [{ job_id: JOB_ID, status: "completed" }] }),
-    "xsec.jwt-analysis.jobs.get": () => job(),
-    "xsec.jwt-analysis.jobs.events": () => ({ items: EVENTS }),
-    "xsec.jwt-analysis.report": () => ({ report: REPORT_MARKDOWN }),
-    "xsec.jwt-analysis.evidence.get": (params) => ({ evidence_id: params.evidence_id, request: { method: "POST", path: "/login" }, response: { status: 401 } }),
+    "xsec.jwt-analysis.diagnostics": () => toolResult({ sidecar: "ready", jwt_tool_version: "0.4.2" }),
+    "xsec.jwt-analysis.jobs.list": () => toolResult({ items: [{ job_id: JOB_ID, status: "completed" }] }),
+    "xsec.jwt-analysis.jobs.get": () => toolResult(job()),
+    "xsec.jwt-analysis.jobs.events": () => toolResult({ items: EVENTS }),
+    "xsec.jwt-analysis.report": () => toolResult({ report: REPORT_MARKDOWN }),
+    "xsec.jwt-analysis.evidence.get": (params) => toolResult({ evidence_id: params.evidence_id, request: { method: "POST", path: "/login" }, response: { status: 401 } }),
     "xsec.plugin.config.get": () => ({ value: structuredClone(SETTINGS) }),
     "xsec.plugin.config.set": () => ({ ok: true }),
     ...overrides,
@@ -347,7 +354,7 @@ test("CVE input keeps focus and text when a refresh changes the data", { theme: 
   const host = fakeHost({
     "xsec.jwt-analysis.jobs.get": () => {
       reads += 1;
-      return job({ tests: reads > 1 ? [...structuredClone(TESTS), structuredClone(EXTRA_TEST)] : structuredClone(TESTS) });
+      return toolResult(job({ tests: reads > 1 ? [...structuredClone(TESTS), structuredClone(EXTRA_TEST)] : structuredClone(TESTS) }));
     },
   });
   await mountView(host, WORKSPACE_CONTEXT);
@@ -417,6 +424,64 @@ test("320px viewport: workspace, report and settings do not overflow", { viewpor
   assertNoOverflow("report");
   await mountView(fakeHost(), SETTINGS_CONTEXT);
   assertNoOverflow("settings");
+});
+
+test("diagnostics row shows the sidecar state and the jwt_tool version", { theme: "light" }, async () => {
+  await mountView(fakeHost(), WORKSPACE_CONTEXT);
+  const runtime = await waitFor(() => $(".jwt-runtime"), "runtime row");
+  expect(JSON.stringify($$(".jwt-tag", runtime).map((tag) => tag.textContent)), JSON.stringify(["Sidecar ready", "jwt_tool 0.4.2"]), "runtime tags");
+});
+
+test("missing diagnostics fields show 未知 instead of undefined", { theme: "light" }, async () => {
+  await mountView(fakeHost({ "xsec.jwt-analysis.diagnostics": () => toolResult({}) }), WORKSPACE_CONTEXT);
+  const runtime = await waitFor(() => $(".jwt-runtime"), "runtime row");
+  expect(JSON.stringify($$(".jwt-tag", runtime).map((tag) => tag.textContent)), JSON.stringify(["Sidecar 未知", "jwt_tool 未知"]), "runtime tags");
+});
+
+test("the job list shows the project's jobs and opens the first one", { theme: "light" }, async () => {
+  await mountView(fakeHost(), WORKSPACE_CONTEXT);
+  const select = await waitFor(() => $(".jwt-job-select"), "job select");
+  expect(select.disabled, false, "job select enabled");
+  expect(select.options.length, 1, "jobs listed");
+  expect(select.value, JOB_ID, "first job opened");
+  expect($(".jwt-empty").hidden, true, "empty state hidden");
+  expect($$("table.jwt-tests tbody tr").length, 4, "test matrix of the opened job");
+});
+
+test("a tool result with only text content is read as its JSON", { theme: "light" }, async () => {
+  const textOnly = { content: [{ type: "text", text: JSON.stringify({ items: [{ job_id: JOB_ID, status: "completed" }] }) }], isError: false };
+  await mountView(fakeHost({ "xsec.jwt-analysis.jobs.list": () => textOnly }), WORKSPACE_CONTEXT);
+  const select = await waitFor(() => $(".jwt-job-select"), "job select");
+  expect(select.value, JOB_ID, "job read from the text part");
+});
+
+test("a failing tool call shows the tool's message in the notice", { theme: "light" }, async () => {
+  const failing = { content: [{ type: "text", text: "分析服务暂不可用" }], isError: true };
+  await mountView(fakeHost({ "xsec.jwt-analysis.jobs.list": () => failing }), WORKSPACE_CONTEXT).then(
+    () => { throw new Error("mount resolved for a failing tool call"); },
+    (error) => expect(error.message, "分析服务暂不可用", "mount rejects with the tool message"),
+  );
+  expect($(".jwt-notice").textContent, "读取 JWT 分析任务失败：分析服务暂不可用", "notice text");
+});
+
+test("host dark mode sets the native colour scheme even under a light system scheme", { theme: "dark", scheme: "light" }, async () => {
+  await mountView(fakeHost(), SETTINGS_CONTEXT);
+  expect(document.documentElement.style.colorScheme, "dark", "inline colour scheme");
+  expect(getComputedStyle(document.documentElement).colorScheme, "dark", "computed colour scheme");
+});
+
+test("without a host mode the native colour scheme follows the system", { theme: null, scheme: "dark" }, async () => {
+  await mountView(fakeHost(), SETTINGS_CONTEXT);
+  expect(document.documentElement.style.colorScheme, "", "no inline colour scheme");
+});
+
+test("a host mode change reaches the open view, and dispose releases it", { theme: "light" }, async () => {
+  const { frontend } = await mountView(fakeHost(), SETTINGS_CONTEXT);
+  expect(document.documentElement.style.colorScheme, "light", "light at mount");
+  document.documentElement.style.setProperty("--xsec-color-mode", "dark");
+  await waitFor(() => document.documentElement.style.colorScheme === "dark", "dark after the host switches");
+  frontend.dispose();
+  expect(document.documentElement.style.colorScheme, "", "colour scheme released on dispose");
 });
 
 async function runCase(name) {
