@@ -464,6 +464,26 @@ test("a failing tool call shows the tool's message in the notice", { theme: "lig
   expect($(".jwt-notice").textContent, "读取 JWT 分析任务失败：分析服务暂不可用", "notice text");
 });
 
+test("a failing report call shows its error in the report view", { theme: "light" }, async () => {
+  const failing = { content: [{ type: "text", text: "报告生成失败" }], isError: true };
+  await mountView(fakeHost({ "xsec.jwt-analysis.report": () => failing }), WORKSPACE_CONTEXT);
+  openReport();
+  const notice = await waitFor(() => $$(".jwt-notice").find((node) => node.textContent.startsWith("读取 JWT 报告失败")), "report failure notice");
+  expect(notice.textContent, "读取 JWT 报告失败：报告生成失败", "report failure text");
+});
+
+test("a failing evidence call keeps its error in the evidence view through a poll", { theme: "light" }, async () => {
+  const failing = { content: [{ type: "text", text: "证据已过期" }], isError: true };
+  await mountView(fakeHost({ "xsec.jwt-analysis.evidence.get": () => failing }), WORKSPACE_CONTEXT);
+  const row = $$("table.jwt-tests tbody tr").find((node) => node.firstElementChild.textContent === "weak-secret");
+  row.querySelector("button").click();
+  const failure = () => $$(".jwt-notice").find((node) => node.textContent.startsWith("读取脱敏证据失败"));
+  await waitFor(failure, "evidence failure notice");
+  // Longer than one poll (POLL_INTERVAL_MS is 2500 in index.js); each poll clears the refresh notice.
+  await sleep(2800);
+  expect(failure()?.textContent, "读取脱敏证据失败：证据已过期", "evidence failure text after a poll");
+});
+
 test("host dark mode sets the native colour scheme even under a light system scheme", { theme: "dark", scheme: "light" }, async () => {
   await mountView(fakeHost(), SETTINGS_CONTEXT);
   expect(document.documentElement.style.colorScheme, "dark", "inline colour scheme");
@@ -505,6 +525,16 @@ async function setupView(view, theme) {
   applyTheme(theme);
   if (view === "settings") {
     await mountView(fakeHost(), SETTINGS_CONTEXT);
+  } else if (view === "report-error") {
+    const failing = { content: [{ type: "text", text: "报告生成失败" }], isError: true };
+    await mountView(fakeHost({ "xsec.jwt-analysis.report": () => failing }), WORKSPACE_CONTEXT);
+    openReport();
+    await waitFor(() => $$(".jwt-notice").find((node) => node.textContent.startsWith("读取 JWT 报告失败")), "report failure notice");
+  } else if (view === "evidence-error") {
+    const failing = { content: [{ type: "text", text: "证据已过期" }], isError: true };
+    await mountView(fakeHost({ "xsec.jwt-analysis.evidence.get": () => failing }), WORKSPACE_CONTEXT);
+    $$("table.jwt-tests tbody tr").find((node) => node.firstElementChild.textContent === "weak-secret").querySelector("button").click();
+    await waitFor(() => $$(".jwt-notice").find((node) => node.textContent.startsWith("读取脱敏证据失败")), "evidence failure notice");
   } else {
     await mountView(fakeHost(), WORKSPACE_CONTEXT);
     if (view === "report") {

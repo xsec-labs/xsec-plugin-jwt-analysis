@@ -569,7 +569,12 @@ async function renderWorkspace(host, root, context, signal) {
   jobView.style.padding = "0";
   content.append(empty, jobView);
   body.append(header, runtime, jobSelect, notice, evidenceView, content, reportView); root.replaceChildren(body);
-  const openEvidence = async (evidenceId) => {
+  // 报告和证据的失败写在各自的区域里：轮询刷新会清空 notice，所以不能放在那里。
+  const showActionFailure = (target, label) => (error) => {
+    if (signal.aborted) return;
+    target.replaceChildren(element("div", `${label}：${error?.message || error}`, "jwt-notice"));
+  };
+  const loadEvidence = async (evidenceId) => {
     const evidence = toolPayload(await host.request("xsec.jwt-analysis.evidence.get", { evidence_id: evidenceId }));
     if (signal.aborted) return;
     const { section, actions } = card("脱敏证据", evidenceId);
@@ -581,6 +586,7 @@ async function renderWorkspace(host, root, context, signal) {
     section.append(jsonBlock(evidence)); evidenceView.replaceChildren(section);
     section.scrollIntoView({ block: "nearest" });
   };
+  const openEvidence = (evidenceId) => loadEvidence(evidenceId).catch(showActionFailure(evidenceView, "读取脱敏证据失败"));
   const summarySlot = element("div"), tokensSlot = element("div"), weakSlot = element("div"), candidatesSlot = element("div"), eventsSlot = element("div");
   const matrix = testMatrix(openEvidence, signal);
   jobView.append(summarySlot, tokensSlot, weakSlot, candidatesSlot, matrix.section, eventsSlot);
@@ -650,7 +656,7 @@ async function renderWorkspace(host, root, context, signal) {
     void refreshAndSchedule();
   }, { signal });
   refreshButton.addEventListener("click", () => void refreshAndSchedule(), { signal });
-  reportButton.addEventListener("click", () => void showReport(host, reportView, selected, signal, reportUrl), { signal });
+  reportButton.addEventListener("click", () => void showReport(host, reportView, selected, signal, reportUrl).catch(showActionFailure(reportView, "读取 JWT 报告失败")), { signal });
   await refreshAndSchedule();
 }
 

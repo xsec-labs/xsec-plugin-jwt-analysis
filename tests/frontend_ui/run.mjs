@@ -5,7 +5,7 @@
 //   node tests/frontend_ui/run.mjs [--frontend <path/to/index.js>] [--screenshots <dir>]
 //
 // --frontend runs the same checks against another build of the frontend module.
-// --screenshots writes light and dark PNGs of the workspace, report and settings views.
+// --screenshots writes light and dark PNGs of the workspace, report and settings views, and of the report and evidence error notices.
 import { spawn } from "node:child_process";
 import { once } from "node:events";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -221,7 +221,7 @@ async function main() {
       mkdirSync(options.screenshots, { recursive: true });
       for (const theme of ["light", "dark"]) {
         await setScheme(theme);
-        for (const view of ["workspace", "report", "settings"]) {
+        for (const view of ["workspace", "report", "settings", "report-error", "evidence-error"]) {
           await setViewport({ width: SCREENSHOT_WIDTH, height: DEFAULT_VIEWPORT.height });
           const height = await evaluate(cdp, sessionId, `window.jwtFrontendTests.setupView(${JSON.stringify(view)}, ${JSON.stringify(theme)})`);
           const { data } = await cdp.send("Page.captureScreenshot", {
