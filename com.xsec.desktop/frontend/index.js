@@ -28,7 +28,6 @@ const SEVERITY_ORDER = ["critical", "high", "medium", "low", "informational"];
 const SUMMARY_STATUSES = ["vulnerable", "candidate", "not_vulnerable", "not_run", "blocked", "error"];
 const PROFILE = { full: "完整测试", passive: "被动分析" };
 const CONFIDENCE = { confirmed: "已确认", high: "高", medium: "中", low: "低" };
-const DOWNLOAD_URL_REVOKE_DELAY_MS = 1000;
 const POLL_INTERVAL_MS = 2500;
 const SVG_NS = "http://www.w3.org/2000/svg";
 const ICONS = {
@@ -102,6 +101,17 @@ function statusCounts(tests) {
     counts[item.status] = (counts[item.status] || 0) + 1;
     return counts;
   }, {});
+}
+// 刷新只替换内容块：先清空，再由渲染函数把新内容放进同一个占位节点。
+function refill(slot, render) {
+  slot.replaceChildren();
+  render(slot);
+}
+// 报告的 Blob 地址跟着报告视图走：关闭、换报告、换任务或视图销毁时才释放，点下载后不会被提前撤销。
+function releaseUrl(holder) {
+  if (!holder.url) return;
+  URL.revokeObjectURL(holder.url);
+  holder.url = "";
 }
 
 // JSON 着色：键、字符串、数字和字面量各一种语义色，和 Desktop 的代码块一致。
@@ -229,10 +239,10 @@ function ensureStyles() {
   const style = document.createElement("style");
   style.id = "jwt-analysis-style";
   style.textContent = `
-    :root{--jwt-fb-surface:#ffffff;--jwt-fb-subtle:#f0f0f2;--jwt-fb-hover:#eaeaed;--jwt-fb-text:#18181b;--jwt-fb-muted:#62626b;--jwt-fb-border:#dcdce1;--jwt-fb-danger:#b42318;--jwt-fb-success:#187344;--jwt-fb-warning:#8a5700;color-scheme:light dark}
-    @media(prefers-color-scheme:dark){:root{--jwt-fb-surface:#19191c;--jwt-fb-subtle:#232327;--jwt-fb-hover:#2d2d33;--jwt-fb-text:#f4f4f5;--jwt-fb-muted:#a1a1aa;--jwt-fb-border:#35353c;--jwt-fb-danger:#ff938a;--jwt-fb-success:#7ad6a0;--jwt-fb-warning:#e9bd70}}
-    .jwt-root,.jwt-settings{--surface:var(--xsec-content-surface,var(--jwt-fb-surface));--subtle:var(--xsec-bg-subtle,var(--jwt-fb-subtle));--hover:var(--xsec-bg-hover,var(--jwt-fb-hover));--text:var(--xsec-text-primary,var(--jwt-fb-text));--muted:var(--xsec-text-secondary,var(--jwt-fb-muted));--border:var(--xsec-border-default,var(--jwt-fb-border));--accent:var(--xsec-text-accent,var(--jwt-fb-text));--info:color-mix(in srgb,#0169cc 68%,var(--text));--danger:var(--xsec-status-error,var(--jwt-fb-danger));--success:var(--xsec-status-success,var(--jwt-fb-success));--warning:var(--xsec-status-warning,var(--jwt-fb-warning));
-      --hairline:color-mix(in srgb,var(--text) 10%,transparent);--field:color-mix(in srgb,var(--text) 5.5%,transparent);--field-hover:color-mix(in srgb,var(--text) 8%,transparent);--on-accent:var(--surface);--radius:var(--xsec-radius-md,8px);--radius-panel:var(--xsec-radius-lg,12px);
+    :root{--jwt-fb-surface:#ffffff;--jwt-fb-subtle:#f0f0f2;--jwt-fb-hover:#eaeaed;--jwt-fb-text:#18181b;--jwt-fb-muted:#62626b;--jwt-fb-border:#dcdce1;--jwt-fb-solid:#0169cc;--jwt-fb-accent:#015fb8;--jwt-fb-danger:#b42318;--jwt-fb-success:#187344;--jwt-fb-warning:#8a5700;color-scheme:light dark}
+    @media(prefers-color-scheme:dark){:root{--jwt-fb-surface:#19191c;--jwt-fb-subtle:#232327;--jwt-fb-hover:#2d2d33;--jwt-fb-text:#f4f4f5;--jwt-fb-muted:#a1a1aa;--jwt-fb-border:#35353c;--jwt-fb-accent:#67a5e0;--jwt-fb-danger:#ff938a;--jwt-fb-success:#7ad6a0;--jwt-fb-warning:#e9bd70}}
+    .jwt-root,.jwt-settings{--surface:var(--xsec-content-surface,var(--jwt-fb-surface));--subtle:var(--xsec-bg-subtle,var(--jwt-fb-subtle));--hover:var(--xsec-bg-hover,var(--jwt-fb-hover));--text:var(--xsec-text-primary,var(--jwt-fb-text));--muted:var(--xsec-text-secondary,var(--jwt-fb-muted));--border:var(--xsec-border-default,var(--jwt-fb-border));--solid:var(--xsec-text-accent,var(--jwt-fb-solid));--accent:var(--xsec-accent,var(--jwt-fb-accent));--info:var(--accent);--danger:var(--xsec-status-error,var(--jwt-fb-danger));--success:var(--xsec-status-success,var(--jwt-fb-success));--warning:var(--xsec-status-warning,var(--jwt-fb-warning));
+      --hairline:color-mix(in srgb,var(--text) 10%,transparent);--field:color-mix(in srgb,var(--text) 5.5%,transparent);--field-hover:color-mix(in srgb,var(--text) 8%,transparent);--on-solid:var(--xsec-on-primary,#ffffff);--radius:var(--xsec-radius-md,8px);--radius-panel:var(--xsec-radius-lg,12px);
       box-sizing:border-box;min-height:100%;padding:16px;background:var(--surface);color:var(--text);font:14px/1.45 -apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei","Noto Sans CJK SC",system-ui,sans-serif;-webkit-font-smoothing:antialiased}
     html,body{margin:0;background:var(--xsec-content-surface,var(--jwt-fb-surface))}
     .jwt-root *,.jwt-settings *{box-sizing:border-box}.jwt-root{display:flex;flex-direction:column;gap:16px}.jwt-root>div:empty,.jwt-root [hidden],.jwt-settings [hidden]{display:none}
@@ -243,7 +253,7 @@ function ensureStyles() {
     .jwt-icon{width:16px;height:16px;flex:none;fill:none;stroke:currentColor;stroke-width:1.75;stroke-linecap:round;stroke-linejoin:round}
     .jwt-button{display:inline-flex;align-items:center;justify-content:center;gap:6px;height:32px;padding:0 12px;border:0;border-radius:var(--radius);background:var(--field);color:var(--text);font:inherit;font-weight:500;cursor:pointer;white-space:nowrap;transition:background-color .12s}
     .jwt-button:hover{background:var(--field-hover)}.jwt-button:focus-visible,.jwt-root select:focus-visible,.jwt-root input:focus-visible,.jwt-settings :is(input,select,textarea):focus-visible{outline:2px solid var(--info);outline-offset:1px}
-    .jwt-button.primary{background:var(--accent);color:var(--on-accent);color:oklch(from var(--accent) clamp(0,(.65 - l)*1000,1) 0 0)}.jwt-button.primary:hover{background:color-mix(in srgb,var(--accent) 88%,var(--surface))}.jwt-button.ghost{background:transparent}.jwt-button.ghost:hover{background:var(--field)}
+    .jwt-button.primary{background:var(--solid);color:var(--on-solid)}.jwt-button.primary:hover{background:color-mix(in srgb,var(--solid) 92%,#000)}.jwt-button.ghost{background:transparent}.jwt-button.ghost:hover{background:var(--field)}
     .jwt-button.outline{background:transparent;box-shadow:inset 0 0 0 1px var(--border)}.jwt-button.outline:hover{background:var(--field)}.jwt-button.compact{height:26px;padding:0 8px;font-size:12px}.jwt-button.icon-only{width:32px;padding:0}.jwt-button.compact.icon-only{width:26px}
     .jwt-button:disabled{opacity:.5;cursor:default}.jwt-button.spinning .jwt-icon{animation:jwt-spin .8s linear infinite}@keyframes jwt-spin{to{transform:rotate(360deg)}}
     .jwt-root select,.jwt-root input[type=search],.jwt-settings :is(input[type=number],select,textarea){height:32px;padding:0 10px;border:0;border-radius:var(--radius);background:var(--field);color:var(--text);font:inherit;min-width:0}
@@ -271,11 +281,11 @@ function ensureStyles() {
     .jwt-notice{display:flex;gap:8px;align-items:center;padding:8px 12px;border-radius:var(--radius);font-size:13px;color:var(--danger);background:color-mix(in srgb,var(--danger) 10%,var(--surface))}
     .jwt-empty{display:flex;flex-direction:column;align-items:center;gap:4px;padding:48px 16px;text-align:center;color:var(--muted)}.jwt-empty b{color:var(--text);font-weight:600}
     .jwt-markdown{padding:12px 16px;max-height:480px;overflow:auto;border-radius:var(--radius);background:var(--subtle);user-select:text}.jwt-markdown :is(h3,h4,h5){margin:12px 0 4px;font-weight:650}.jwt-markdown h3{font-size:16px}.jwt-markdown h4{font-size:14px}.jwt-markdown h5{font-size:13px}
-    .jwt-markdown>:first-child{margin-top:0}.jwt-markdown p{margin:6px 0}.jwt-markdown :is(ul,ol){margin:6px 0;padding-left:20px}.jwt-md-table-wrap{margin:8px 0;overflow-x:auto}.jwt-md-table{border-collapse:collapse;font-size:13px}.jwt-md-table :is(th,td){padding:5px 12px 5px 0;border-bottom:1px solid var(--hairline);text-align:left;vertical-align:top}.jwt-md-table th{color:var(--muted);font-size:12px;font-weight:600;white-space:nowrap}.jwt-markdown code{padding:1px 4px;border-radius:4px;background:var(--field);font:12px ui-monospace,"SF Mono","Cascadia Mono",Consolas,"Liberation Mono",monospace}.jwt-markdown .jwt-code{background:var(--surface)}
+    .jwt-markdown>:first-child{margin-top:0}.jwt-markdown p{margin:6px 0}.jwt-markdown :is(ul,ol){margin:6px 0;padding-left:20px}.jwt-markdown ul{list-style:disc}.jwt-markdown ol{list-style:decimal}.jwt-md-table-wrap{margin:8px 0;overflow-x:auto}.jwt-md-table{border-collapse:collapse;font-size:13px}.jwt-md-table :is(th,td){padding:5px 12px 5px 0;border-bottom:1px solid var(--hairline);text-align:left;vertical-align:top}.jwt-md-table th{color:var(--muted);font-size:12px;font-weight:600;white-space:nowrap}.jwt-markdown code{padding:1px 4px;border-radius:4px;background:var(--field);font:12px ui-monospace,"SF Mono","Cascadia Mono",Consolas,"Liberation Mono",monospace}.jwt-markdown .jwt-code{background:var(--surface)}
     .jwt-settings{display:flex;flex-direction:column;gap:16px;max-width:760px;padding:24px}.jwt-settings header p{margin:2px 0 0;color:var(--muted);font-size:13px}.jwt-settings .jwt-card{gap:14px}
     .jwt-field{display:grid;gap:6px;font-size:13px;font-weight:500}.jwt-field :is(input,select,textarea){font-weight:400}.jwt-field textarea{height:auto;padding:8px 12px;resize:vertical;font:12px/1.5 ui-monospace,"SF Mono","Cascadia Mono",Consolas,"Liberation Mono",monospace}.jwt-field small{font-weight:400;color:var(--muted)}.jwt-field small.error{color:var(--danger)}
     .jwt-field.invalid :is(input,textarea){box-shadow:inset 0 0 0 1px var(--danger)}.jwt-field-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px}
-    .jwt-check{display:flex;align-items:center;gap:10px;font-size:14px;font-weight:400;cursor:pointer}.jwt-check input{width:16px;height:16px;margin:0;accent-color:var(--accent)}
+    .jwt-check{display:flex;align-items:center;gap:10px;font-size:14px;font-weight:400;cursor:pointer}.jwt-check input{width:16px;height:16px;margin:0;accent-color:var(--solid)}
     .jwt-form-actions{display:flex;justify-content:flex-end;align-items:center;gap:12px;padding-top:12px;border-top:1px solid var(--hairline)}.jwt-saved{display:inline-flex;gap:4px;align-items:center;color:var(--success);font-size:13px}
     @media(max-width:560px){.jwt-token-parts,.jwt-field-grid{grid-template-columns:1fr}.jwt-tests .optional{display:none}}
     @media(prefers-reduced-motion:reduce){.jwt-button{transition:none}.jwt-button.spinning .jwt-icon{animation:none}}
@@ -382,49 +392,65 @@ function matchesTest(test, filters, byToken) {
     (filters.algorithm === "all" || filters.algorithm === byToken.get(test.token_fingerprint)) &&
     (!filters.cve || (test.cve || "").toLowerCase().includes(filters.cve.toLowerCase()));
 }
-function filterSelect(label, value, options) {
-  const select = document.createElement("select");
-  select.setAttribute("aria-label", label);
-  for (const [key, title] of options) {
+function setOptions(select, options, value) {
+  select.replaceChildren(...options.map(([key, title]) => {
     const option = element("option", title);
     option.value = key;
-    select.append(option);
-  }
-  select.value = value;
-  if (select.value !== value) select.value = "all";
+    return option;
+  }));
+  select.value = options.some(([key]) => key === value) ? value : "all";
+}
+function filterSelect(label, options) {
+  const select = document.createElement("select");
+  select.setAttribute("aria-label", label);
+  setOptions(select, options, "all");
   return select;
 }
-// 筛选条件存在 filters 里，由调用方持有：定时刷新重画矩阵时条件不丢。
-function renderTests(root, tests, tokens, filters, openEvidence, signal) {
-  const algorithms = [...new Set(tokens.map((token) => token.algorithm).filter(Boolean))].map((value) => [value, value]);
-  if (filters.algorithm !== "all" && !algorithms.some(([value]) => value === filters.algorithm)) filters.algorithm = "all";
-  const { section } = card("安全测试矩阵", `${tests.length} 项测试`);
-  const status = filterSelect("状态", filters.status, [["all", "全部状态"], ...Object.entries(TEST_STATUS).map(([key, style]) => [key, style.label])]);
-  const severity = filterSelect("严重性", filters.severity, [["all", "全部级别"], ...SEVERITY_ORDER.map((key) => [key, SEVERITY[key].label])]);
-  const algorithm = filterSelect("算法", filters.algorithm, [["all", "全部算法"], ...algorithms]);
+// 测试矩阵在一个工作区里只建一次：定时刷新只更新行和副标题，筛选控件与 CVE 输入框不被替换，
+// 所以输入时焦点、已输入的文字和表格的滚动位置在刷新后都保留。
+function testMatrix(openEvidence, signal) {
+  const { section } = card("安全测试矩阵", "0 项测试");
+  const subtitle = section.querySelector(".jwt-card-subtitle");
+  const status = filterSelect("状态", [["all", "全部状态"], ...Object.entries(TEST_STATUS).map(([key, style]) => [key, style.label])]);
+  const severity = filterSelect("严重性", [["all", "全部级别"], ...SEVERITY_ORDER.map((key) => [key, SEVERITY[key].label])]);
+  const algorithm = filterSelect("算法", [["all", "全部算法"]]);
   const cve = document.createElement("input");
-  Object.assign(cve, { type: "search", placeholder: "CVE", value: filters.cve });
+  Object.assign(cve, { type: "search", placeholder: "CVE" });
   cve.setAttribute("aria-label", "CVE");
   const filterBar = element("div", undefined, "jwt-filters");
   filterBar.append(status, severity, algorithm, cve);
   const table = element("table", undefined, "jwt-tests"), head = element("thead"), header = element("tr"), rows = element("tbody");
   [["测试", ""], ["CVE", "optional"], ["状态", ""], ["级别", ""], ["说明", "optional"], ["证据", ""]].forEach(([label, className]) => header.append(element("th", label, className)));
   head.append(header); table.append(head, rows);
-  const empty = element("p", "没有匹配的测试", "jwt-muted");
-  const byToken = new Map(tokens.map((token) => [token.token_fingerprint, token.algorithm]));
-  const render = () => {
-    Object.assign(filters, { status: status.value, severity: severity.value, algorithm: algorithm.value, cve: cve.value });
-    rows.replaceChildren();
-    const shown = tests.filter((test) => matchesTest(test, filters, byToken));
-    shown.forEach((test) => rows.append(testRow(test, openEvidence, signal)));
-    empty.hidden = shown.length > 0;
-  };
-  [status, severity, algorithm].forEach((filter) => filter.addEventListener("change", render, { signal }));
-  cve.addEventListener("input", render, { signal });
-  render();
   const wrap = element("div", undefined, "jwt-table-wrap");
   wrap.append(table);
-  section.append(filterBar, wrap, empty); root.append(section);
+  const empty = element("p", "没有匹配的测试", "jwt-muted");
+  section.append(filterBar, wrap, empty);
+  let tests = [];
+  let byToken = new Map();
+  let algorithmKey = "";
+  const paint = () => {
+    const filters = { status: status.value, severity: severity.value, algorithm: algorithm.value, cve: cve.value };
+    const shown = tests.filter((test) => matchesTest(test, filters, byToken));
+    rows.replaceChildren(...shown.map((test) => testRow(test, openEvidence, signal)));
+    empty.hidden = shown.length > 0;
+  };
+  [status, severity, algorithm].forEach((control) => control.addEventListener("change", paint, { signal }));
+  cve.addEventListener("input", paint, { signal });
+  return {
+    section,
+    update(nextTests, tokens) {
+      tests = nextTests;
+      byToken = new Map(tokens.map((token) => [token.token_fingerprint, token.algorithm]));
+      const values = [...new Set(tokens.map((token) => token.algorithm).filter(Boolean))];
+      if (values.join("\n") !== algorithmKey) {
+        algorithmKey = values.join("\n");
+        setOptions(algorithm, [["all", "全部算法"], ...values.map((value) => [value, value])], algorithm.value);
+      }
+      subtitle.textContent = `${tests.length} 项测试`;
+      paint();
+    },
+  };
 }
 function testRow(test, openEvidence, signal) {
   const row = element("tr");
@@ -456,21 +482,20 @@ function renderEvents(root, events) {
   else section.append(element("p", "暂无阶段记录", "jwt-muted"));
   root.append(section);
 }
-async function showReport(host, root, jobId, signal) {
+async function showReport(host, root, jobId, signal, reportUrl) {
   if (!jobId) return;
   const value = await host.request("xsec.jwt-analysis.report", { job_id: jobId, format: "markdown" });
   if (signal.aborted) return;
+  releaseUrl(reportUrl);
   const { section, actions } = card("JWT 分析报告", jobId);
   const link = element("a", undefined, "jwt-button compact");
   link.append(icon("download"), element("span", "下载 Markdown"));
-  const url = URL.createObjectURL(new Blob([value.report], { type: "text/markdown;charset=utf-8" }));
-  signal.addEventListener("abort", () => URL.revokeObjectURL(url), { once: true });
-  Object.assign(link, { href: url, download: `jwt-analysis-${jobId}.md` });
+  reportUrl.url = URL.createObjectURL(new Blob([value.report], { type: "text/markdown;charset=utf-8" }));
+  Object.assign(link, { href: reportUrl.url, download: `jwt-analysis-${jobId}.md` });
   link.style.textDecoration = "none";
-  link.addEventListener("click", () => setTimeout(() => URL.revokeObjectURL(url), DOWNLOAD_URL_REVOKE_DELAY_MS), { once: true });
   const close = iconButton("关闭报告", "close");
   close.classList.add("compact");
-  close.addEventListener("click", () => root.replaceChildren(), { signal });
+  close.addEventListener("click", () => { releaseUrl(reportUrl); root.replaceChildren(); }, { signal });
   actions.append(link, close);
   section.append(markdownBlock(value.report)); root.replaceChildren(section);
   section.scrollIntoView({ block: "nearest" });
@@ -481,8 +506,8 @@ async function renderWorkspace(host, root, context, signal) {
   let refreshRevision = 0;
   let timer;
   let rendered = "";
-  const filters = { status: "all", severity: "all", algorithm: "all", cve: "" };
-  signal.addEventListener("abort", () => window.clearTimeout(timer), { once: true });
+  const reportUrl = { url: "" };
+  signal.addEventListener("abort", () => { window.clearTimeout(timer); releaseUrl(reportUrl); }, { once: true });
   const body = element("div", undefined, "jwt-root");
   const diagnostics = await host.request("xsec.jwt-analysis.diagnostics", {});
   if (signal.aborted) return;
@@ -493,12 +518,19 @@ async function renderWorkspace(host, root, context, signal) {
   headerActions.append(reportButton, refreshButton);
   header.append(titles, headerActions);
   const runtime = element("div", undefined, "jwt-runtime");
-  runtime.append(element("span", `Sidecar ${diagnostics.sidecar}`, "jwt-tag"), element("span", `jwt_tool ${diagnostics.jwt_tool_version}`, "jwt-tag"),
-    diagnostics.rockyou_available ? badge("RockYou 已就绪", "success") : badge("RockYou 缺失", "warning"));
+  runtime.append(element("span", `Sidecar ${diagnostics.sidecar}`, "jwt-tag"), element("span", `jwt_tool ${diagnostics.jwt_tool_version}`, "jwt-tag"));
   const jobSelect = element("select", undefined, "jwt-job-select");
   jobSelect.setAttribute("aria-label", "分析任务");
   const notice = element("div"), evidenceView = element("div"), content = element("div", undefined, "jwt-root"), reportView = element("div");
   content.style.padding = "0";
+  // 空状态和任务视图各占一块：定时刷新只改任务视图里的各块，测试矩阵的控件和输入框保持同一个元素。
+  const empty = element("div", undefined, "jwt-empty");
+  empty.hidden = true;
+  empty.append(element("b", "当前项目还没有 JWT 分析任务"), element("span", "将 JWT、抓包引用或项目文件交给 Agent 创建任务。"));
+  const jobView = element("div", undefined, "jwt-root");
+  jobView.hidden = true;
+  jobView.style.padding = "0";
+  content.append(empty, jobView);
   body.append(header, runtime, jobSelect, notice, evidenceView, content, reportView); root.replaceChildren(body);
   const openEvidence = async (evidenceId) => {
     const evidence = await host.request("xsec.jwt-analysis.evidence.get", { evidence_id: evidenceId });
@@ -512,6 +544,9 @@ async function renderWorkspace(host, root, context, signal) {
     section.append(jsonBlock(evidence)); evidenceView.replaceChildren(section);
     section.scrollIntoView({ block: "nearest" });
   };
+  const summarySlot = element("div"), tokensSlot = element("div"), weakSlot = element("div"), candidatesSlot = element("div"), eventsSlot = element("div");
+  const matrix = testMatrix(openEvidence, signal);
+  jobView.append(summarySlot, tokensSlot, weakSlot, candidatesSlot, matrix.section, eventsSlot);
   const refresh = async (revision) => {
     if (signal.aborted) return;
     const current = () => !signal.aborted && revision === refreshRevision;
@@ -529,11 +564,10 @@ async function renderWorkspace(host, root, context, signal) {
     jobSelect.value = selected || previous;
     jobSelect.disabled = !jobs.length;
     reportButton.disabled = !selected;
+    empty.hidden = Boolean(selected);
+    jobView.hidden = !selected;
     if (!selected) {
       rendered = "";
-      const empty = element("div", undefined, "jwt-empty");
-      empty.append(element("b", "当前项目还没有 JWT 分析任务"), element("span", "将 JWT、抓包引用或项目文件交给 Agent 创建任务。"));
-      content.replaceChildren(empty);
       return;
     }
     const job = await host.request("xsec.jwt-analysis.jobs.get", { job_id: selected });
@@ -544,13 +578,12 @@ async function renderWorkspace(host, root, context, signal) {
     const snapshot = JSON.stringify([job, events]);
     if (snapshot === rendered) return;
     rendered = snapshot;
-    content.replaceChildren();
-    renderSummary(content, job);
-    renderTokens(content, job.tokens || []);
-    renderWeakSecrets(content, job);
-    renderCandidates(content, job.tests || [], openEvidence, signal);
-    renderTests(content, job.tests || [], job.tokens || [], filters, openEvidence, signal);
-    renderEvents(content, events.items || []);
+    refill(summarySlot, (node) => renderSummary(node, job));
+    refill(tokensSlot, (node) => renderTokens(node, job.tokens || []));
+    refill(weakSlot, (node) => renderWeakSecrets(node, job));
+    refill(candidatesSlot, (node) => renderCandidates(node, job.tests || [], openEvidence, signal));
+    matrix.update(job.tests || [], job.tokens || []);
+    refill(eventsSlot, (node) => renderEvents(node, events.items || []));
   };
   // Poll only after a successful refresh; an error reaches the Host boundary
   // and leaves the next refresh to an explicit user action.
@@ -575,11 +608,12 @@ async function renderWorkspace(host, root, context, signal) {
   };
   jobSelect.addEventListener("change", () => {
     selected = jobSelect.value; rendered = "";
+    releaseUrl(reportUrl);
     reportView.replaceChildren(); evidenceView.replaceChildren();
     void refreshAndSchedule();
   }, { signal });
   refreshButton.addEventListener("click", () => void refreshAndSchedule(), { signal });
-  reportButton.addEventListener("click", () => void showReport(host, reportView, selected, signal), { signal });
+  reportButton.addEventListener("click", () => void showReport(host, reportView, selected, signal, reportUrl), { signal });
   await refreshAndSchedule();
 }
 
@@ -590,10 +624,9 @@ async function renderSettings(host, root, signal) {
   const form = element("form", undefined, "jwt-settings");
   form.noValidate = true;
   const header = element("header");
-  header.append(element("h1", "JWT 分析设置"), element("p", "设置保存在当前账号。运行状态在项目的 JWT 分析面板里看。"));
+  header.append(element("h1", "JWT 分析设置"), element("p", "设置保存在当前账号。RockYou 不随插件提供，请把自备的文本或只含一个文件的 .tar.gz 字典路径填在下方；无效 UTF-8 行会被跳过并计数。运行状态在项目 JWT 分析面板显示。"));
   const common = checkbox("启用 jwt-common 字典", settings.wordlists?.includes("jwt-common") ?? true);
-  const rockyou = checkbox("启用 RockYou 字典", settings.rockyou_enabled ?? true);
-  const customPaths = input("自定义字典路径，每行一个", "textarea", (settings.custom_wordlists || []).join("\n"), "本机可读的 UTF-8 文本文件");
+  const customPaths = input("自定义字典路径，每行一个", "textarea", (settings.custom_wordlists || []).join("\n"), "本机可读的 UTF-8 文本文件，或只含一个文件的 .tar.gz");
   const rate = input("主动请求速率（每分钟）", "number", settings.rate_limit ?? 10);
   const timeout = input("请求超时（秒）", "number", settings.request_timeout_seconds ?? 10);
   const concurrency = input("最大并发任务", "number", settings.max_concurrent_jobs ?? 2);
@@ -619,14 +652,16 @@ async function renderSettings(host, root, signal) {
   const saved = element("span", undefined, "jwt-saved");
   saved.append(icon("check"), element("span", "已保存"));
   saved.hidden = true;
+  const failure = element("div", undefined, "jwt-notice");
+  failure.hidden = true;
   const actions = element("div", undefined, "jwt-form-actions");
-  actions.append(saved, save);
+  actions.append(failure, saved, save);
   form.append(header,
-    group("字典", common.label, rockyou.label, customPaths.label),
+    group("字典", common.label, customPaths.label),
     group("主动请求", grid(rate, timeout), grid(concurrency, requestCount), redirect.label, tls.label),
     group("证据与密钥", redaction.label, publicKey.label),
     actions);
-  form.addEventListener("input", () => { saved.hidden = true; }, { signal });
+  form.addEventListener("input", () => { saved.hidden = true; failure.hidden = true; }, { signal });
   form.addEventListener("submit", async (event) => {
     event.preventDefault();
     const wordlists = [common.input.checked ? "jwt-common" : null,
@@ -646,14 +681,20 @@ async function renderSettings(host, root, signal) {
       listener_enabled: false,
     };
     save.disabled = true;
+    saved.hidden = true;
+    failure.hidden = true;
     try {
       await host.request("xsec.plugin.config.set", { key: "analysis", value });
+      if (signal.aborted) return;
+      console.info("settings.saved", { wordlistCount: value.wordlists.length, rateLimit: value.rate_limit });
+      saved.hidden = false;
+    } catch (error) {
+      if (signal.aborted) return;
+      failure.textContent = `保存失败：${error?.message || error}`;
+      failure.hidden = false;
     } finally {
       save.disabled = false;
     }
-    if (signal.aborted) return;
-    console.info("settings.saved", { wordlistCount: value.wordlists.length, rateLimit: value.rate_limit });
-    saved.hidden = false;
   }, { signal });
   root.replaceChildren(form);
 }
