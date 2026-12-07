@@ -44,6 +44,19 @@ function element(tag, text, className) {
   if (className) node.className = className;
   return node;
 }
+// 绑定 MCP 工具的方法，宿主把结果原样交回 CallToolResult：{"content":[{"type":"text","text":"<JSON>"}],"structuredContent":{…},"isError":false}。
+// 业务对象优先取 structuredContent，没有就解析第一段文本里的 JSON；isError 时抛出工具给出的文字。
+function toolPayload(result) {
+  const text = result?.content?.find((part) => part?.type === "text" && typeof part.text === "string")?.text || "";
+  if (result?.isError) throw new Error(text || "JWT 分析工具返回错误");
+  if (result?.structuredContent !== undefined && result.structuredContent !== null) return result.structuredContent;
+  if (!text) throw new Error("JWT 分析工具没有返回内容");
+  try { return JSON.parse(text); } catch { throw new Error("JWT 分析工具返回的不是 JSON"); }
+}
+// 诊断字段缺失或为空时显示“未知”，而不是 undefined。
+function knownText(value) {
+  return typeof value === "string" && value ? value : "未知";
+}
 function icon(name) {
   const svg = document.createElementNS(SVG_NS, "svg");
   svg.setAttribute("viewBox", "0 0 24 24");
@@ -234,6 +247,23 @@ function markdownBlock(source) {
   return root;
 }
 
+// 原生控件（下拉列表、滚动条）按浏览器的 color-scheme 绘制，而浏览器跟系统走，Desktop 的明暗可能与系统不同。
+// 宿主推来 --xsec-color-mode（light 或 dark），这里把它写成 color-scheme，并在宿主更新主题时跟着变。
+function followHostColorMode(signal) {
+  const root = document.documentElement;
+  const apply = () => {
+    const mode = getComputedStyle(root).getPropertyValue("--xsec-color-mode").trim();
+    const scheme = mode === "dark" || mode === "light" ? mode : "";
+    if (root.style.colorScheme !== scheme) root.style.colorScheme = scheme;
+  };
+  apply();
+  const observer = new MutationObserver(apply);
+  observer.observe(root, { attributes: true, attributeFilter: ["style"] });
+  signal.addEventListener("abort", () => {
+    observer.disconnect();
+    root.style.colorScheme = "";
+  }, { once: true });
+}
 function ensureStyles() {
   if (document.getElementById("jwt-analysis-style")) return;
   const style = document.createElement("style");
@@ -242,7 +272,7 @@ function ensureStyles() {
     :root{--jwt-fb-surface:#ffffff;--jwt-fb-subtle:#f0f0f2;--jwt-fb-hover:#eaeaed;--jwt-fb-text:#18181b;--jwt-fb-muted:#62626b;--jwt-fb-border:#dcdce1;--jwt-fb-solid:#0169cc;--jwt-fb-accent:#015fb8;--jwt-fb-danger:#b42318;--jwt-fb-success:#187344;--jwt-fb-warning:#8a5700;color-scheme:light dark}
     @media(prefers-color-scheme:dark){:root{--jwt-fb-surface:#19191c;--jwt-fb-subtle:#232327;--jwt-fb-hover:#2d2d33;--jwt-fb-text:#f4f4f5;--jwt-fb-muted:#a1a1aa;--jwt-fb-border:#35353c;--jwt-fb-accent:#67a5e0;--jwt-fb-danger:#ff938a;--jwt-fb-success:#7ad6a0;--jwt-fb-warning:#e9bd70}}
     .jwt-root,.jwt-settings{--surface:var(--xsec-content-surface,var(--jwt-fb-surface));--subtle:var(--xsec-bg-subtle,var(--jwt-fb-subtle));--hover:var(--xsec-bg-hover,var(--jwt-fb-hover));--text:var(--xsec-text-primary,var(--jwt-fb-text));--muted:var(--xsec-text-secondary,var(--jwt-fb-muted));--border:var(--xsec-border-default,var(--jwt-fb-border));--solid:var(--xsec-text-accent,var(--jwt-fb-solid));--accent:var(--xsec-accent,var(--jwt-fb-accent));--info:var(--accent);--danger:var(--xsec-status-error,var(--jwt-fb-danger));--success:var(--xsec-status-success,var(--jwt-fb-success));--warning:var(--xsec-status-warning,var(--jwt-fb-warning));
-      --hairline:color-mix(in srgb,var(--text) 10%,transparent);--field:color-mix(in srgb,var(--text) 5.5%,transparent);--field-hover:color-mix(in srgb,var(--text) 8%,transparent);--on-solid:var(--xsec-on-primary,#ffffff);--radius:var(--xsec-radius-md,8px);--radius-panel:var(--xsec-radius-lg,12px);
+      --hairline:var(--border);--field:var(--subtle);--field-hover:var(--hover);--on-solid:var(--xsec-on-primary,#ffffff);--radius:var(--xsec-radius-md,8px);--radius-panel:var(--xsec-radius-lg,12px);
       box-sizing:border-box;min-height:100%;padding:16px;background:var(--surface);color:var(--text);font:14px/1.45 -apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei","Noto Sans CJK SC",system-ui,sans-serif;-webkit-font-smoothing:antialiased}
     html,body{margin:0;background:var(--xsec-content-surface,var(--jwt-fb-surface))}
     .jwt-root *,.jwt-settings *{box-sizing:border-box}.jwt-root{display:flex;flex-direction:column;gap:16px}.jwt-root>div:empty,.jwt-root [hidden],.jwt-settings [hidden]{display:none}
@@ -253,16 +283,16 @@ function ensureStyles() {
     .jwt-icon{width:16px;height:16px;flex:none;fill:none;stroke:currentColor;stroke-width:1.75;stroke-linecap:round;stroke-linejoin:round}
     .jwt-button{display:inline-flex;align-items:center;justify-content:center;gap:6px;height:32px;padding:0 12px;border:0;border-radius:var(--radius);background:var(--field);color:var(--text);font:inherit;font-weight:500;cursor:pointer;white-space:nowrap;transition:background-color .12s}
     .jwt-button:hover{background:var(--field-hover)}.jwt-button:focus-visible,.jwt-root select:focus-visible,.jwt-root input:focus-visible,.jwt-settings :is(input,select,textarea):focus-visible{outline:2px solid var(--info);outline-offset:1px}
-    .jwt-button.primary{background:var(--solid);color:var(--on-solid)}.jwt-button.primary:hover{background:color-mix(in srgb,var(--solid) 92%,#000)}.jwt-button.ghost{background:transparent}.jwt-button.ghost:hover{background:var(--field)}
+    .jwt-button.primary{background:var(--solid);color:var(--on-solid)}.jwt-button.primary:hover{background:var(--solid)}.jwt-button.ghost{background:transparent}.jwt-button.ghost:hover{background:var(--field)}
     .jwt-button.outline{background:transparent;box-shadow:inset 0 0 0 1px var(--border)}.jwt-button.outline:hover{background:var(--field)}.jwt-button.compact{height:26px;padding:0 8px;font-size:12px}.jwt-button.icon-only{width:32px;padding:0}.jwt-button.compact.icon-only{width:26px}
     .jwt-button:disabled{opacity:.5;cursor:default}.jwt-button.spinning .jwt-icon{animation:jwt-spin .8s linear infinite}@keyframes jwt-spin{to{transform:rotate(360deg)}}
     .jwt-root select,.jwt-root input[type=search],.jwt-settings :is(input[type=number],select,textarea){height:32px;padding:0 10px;border:0;border-radius:var(--radius);background:var(--field);color:var(--text);font:inherit;min-width:0}
     .jwt-root select:hover,.jwt-root input[type=search]:hover,.jwt-settings :is(input[type=number],select,textarea):hover{background:var(--field-hover)}.jwt-job-select{width:100%}.jwt-root select,.jwt-settings select{appearance:none;-webkit-appearance:none;padding-right:28px;background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='%238a8a93' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M4 6l4 4 4-4'/%3E%3C/svg%3E");background-repeat:no-repeat;background-position:right 8px center;background-size:16px;cursor:pointer}
-    .jwt-card{display:flex;flex-direction:column;gap:12px;padding:16px;border:1px solid var(--hairline);border-radius:var(--radius-panel);background:var(--surface);min-width:0}.jwt-card.focus{border-color:color-mix(in srgb,var(--info) 55%,transparent)}
+    .jwt-card{display:flex;flex-direction:column;gap:12px;padding:16px;border:1px solid var(--hairline);border-radius:var(--radius-panel);background:var(--surface);min-width:0}.jwt-card.focus{border-color:var(--info)}
     .jwt-card-head{display:flex;align-items:flex-start;gap:12px}.jwt-card-titles{flex:1;min-width:0}.jwt-card-subtitle{margin:-4px 0 0;color:var(--muted);font-size:12px}.jwt-card-actions{display:flex;gap:8px;align-items:center;min-height:32px}
     .jwt-badge{display:inline-flex;align-items:center;padding:1px 8px;border-radius:999px;font-size:12px;line-height:18px;font-weight:600;white-space:nowrap;background:var(--subtle);color:var(--muted)}
-    .jwt-badge.success{color:var(--success);background:color-mix(in srgb,var(--success) 12%,var(--surface))}.jwt-badge.warning{color:var(--warning);background:color-mix(in srgb,var(--warning) 14%,var(--surface))}.jwt-badge.danger{color:var(--danger);background:color-mix(in srgb,var(--danger) 12%,var(--surface))}
-    .jwt-badge.info{color:var(--info);background:color-mix(in srgb,var(--info) 12%,var(--surface))}.jwt-badge.critical{color:var(--surface);background:var(--danger)}
+    .jwt-badge.success{color:var(--success);background:var(--subtle)}.jwt-badge.warning{color:var(--warning);background:var(--subtle)}.jwt-badge.danger{color:var(--danger);background:var(--subtle)}
+    .jwt-badge.info{color:var(--info);background:var(--subtle)}.jwt-badge.critical{color:var(--surface);background:var(--danger)}
     .jwt-metrics{display:grid;grid-template-columns:repeat(auto-fit,minmax(96px,1fr));gap:8px}.jwt-metric{padding:10px 12px;border-radius:var(--radius);background:var(--subtle)}.jwt-metric b{display:block;font-size:20px;line-height:26px;font-weight:650;font-variant-numeric:tabular-nums}.jwt-metric span{font-size:12px;color:var(--muted)}
     .jwt-metric.zero b{color:var(--muted)}.jwt-metric.danger b{color:var(--danger)}.jwt-metric.warning b{color:var(--warning)}.jwt-metric.success b{color:var(--success)}
     .jwt-severity{display:flex;gap:12px;flex-wrap:wrap;align-items:center;font-size:12px}.jwt-severity>span{display:inline-flex;gap:4px;align-items:center}.jwt-severity b{font-variant-numeric:tabular-nums}.jwt-severity .zero{color:var(--muted)}
@@ -275,10 +305,10 @@ function ensureStyles() {
     .jwt-row-slot{display:flex;justify-content:flex-end;width:56px;flex:none}.jwt-grow{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
     .jwt-filters{display:flex;gap:8px;flex-wrap:wrap}.jwt-filters select{width:150px}.jwt-filters input{width:180px}
     .jwt-table-wrap{overflow:auto;max-height:420px}.jwt-tests{width:100%;border-collapse:collapse;font-size:13px}.jwt-tests th{position:sticky;top:0;background:var(--surface);text-align:left;padding:6px 8px;font-size:12px;font-weight:600;color:var(--muted);border-bottom:1px solid var(--hairline);white-space:nowrap}
-    .jwt-tests td{padding:6px 8px;border-bottom:1px solid var(--hairline);vertical-align:middle}.jwt-tests tbody tr:last-child td{border-bottom:0}.jwt-tests tbody tr:hover td{background:color-mix(in srgb,var(--text) 3%,transparent)}.jwt-tests td:first-child{font-weight:600}.jwt-tests td.reason{color:var(--muted)}
+    .jwt-tests td{padding:6px 8px;border-bottom:1px solid var(--hairline);vertical-align:middle}.jwt-tests tbody tr:last-child td{border-bottom:0}.jwt-tests tbody tr:hover td{background:var(--subtle)}.jwt-tests td:first-child{font-weight:600}.jwt-tests td.reason{color:var(--muted)}
     .jwt-events{display:flex;flex-direction:column;gap:6px;margin:0;padding:0;list-style:none;max-height:220px;overflow:auto}.jwt-events li{display:flex;gap:8px;align-items:center;font-size:13px}.jwt-events time{margin-left:auto;color:var(--muted);font-size:12px;font-variant-numeric:tabular-nums}
     .jwt-dot{width:8px;height:8px;border-radius:50%;background:var(--muted);flex:none}.jwt-dot.success{background:var(--success)}.jwt-dot.warning{background:var(--warning)}.jwt-dot.danger{background:var(--danger)}.jwt-dot.info{background:var(--info)}
-    .jwt-notice{display:flex;gap:8px;align-items:center;padding:8px 12px;border-radius:var(--radius);font-size:13px;color:var(--danger);background:color-mix(in srgb,var(--danger) 10%,var(--surface))}
+    .jwt-notice{display:flex;gap:8px;align-items:center;padding:8px 12px;border-radius:var(--radius);font-size:13px;color:var(--danger);background:var(--subtle)}
     .jwt-empty{display:flex;flex-direction:column;align-items:center;gap:4px;padding:48px 16px;text-align:center;color:var(--muted)}.jwt-empty b{color:var(--text);font-weight:600}
     .jwt-markdown{padding:12px 16px;max-height:480px;overflow:auto;border-radius:var(--radius);background:var(--subtle);user-select:text}.jwt-markdown :is(h3,h4,h5){margin:12px 0 4px;font-weight:650}.jwt-markdown h3{font-size:16px}.jwt-markdown h4{font-size:14px}.jwt-markdown h5{font-size:13px}
     .jwt-markdown>:first-child{margin-top:0}.jwt-markdown p{margin:6px 0}.jwt-markdown :is(ul,ol){margin:6px 0;padding-left:20px}.jwt-markdown ul{list-style:disc}.jwt-markdown ol{list-style:decimal}.jwt-md-table-wrap{margin:8px 0;overflow-x:auto}.jwt-md-table{border-collapse:collapse;font-size:13px}.jwt-md-table :is(th,td){padding:5px 12px 5px 0;border-bottom:1px solid var(--hairline);text-align:left;vertical-align:top}.jwt-md-table th{color:var(--muted);font-size:12px;font-weight:600;white-space:nowrap}.jwt-markdown code{padding:1px 4px;border-radius:4px;background:var(--field);font:12px ui-monospace,"SF Mono","Cascadia Mono",Consolas,"Liberation Mono",monospace}.jwt-markdown .jwt-code{background:var(--surface)}
@@ -289,6 +319,13 @@ function ensureStyles() {
     .jwt-form-actions{display:flex;justify-content:flex-end;align-items:center;gap:12px;padding-top:12px;border-top:1px solid var(--hairline)}.jwt-saved{display:inline-flex;gap:4px;align-items:center;color:var(--success);font-size:13px}
     @media(max-width:560px){.jwt-token-parts,.jwt-field-grid{grid-template-columns:1fr}.jwt-tests .optional{display:none}}
     @media(prefers-reduced-motion:reduce){.jwt-button{transition:none}.jwt-button.spinning .jwt-icon{animation:none}}
+    /* 支持 color-mix 的浏览器用半透明混色；上面的纯色是不支持时的回退。 */
+    @supports (color:color-mix(in srgb,red,blue)){
+      .jwt-root,.jwt-settings{--hairline:color-mix(in srgb,var(--text) 10%,transparent);--field:color-mix(in srgb,var(--text) 5.5%,transparent);--field-hover:color-mix(in srgb,var(--text) 8%,transparent)}
+      .jwt-button.primary:hover{background:color-mix(in srgb,var(--solid) 92%,#000)}.jwt-card.focus{border-color:color-mix(in srgb,var(--info) 55%,transparent)}
+      .jwt-badge.success{background:color-mix(in srgb,var(--success) 12%,var(--surface))}.jwt-badge.warning{background:color-mix(in srgb,var(--warning) 14%,var(--surface))}.jwt-badge.danger{background:color-mix(in srgb,var(--danger) 12%,var(--surface))}.jwt-badge.info{background:color-mix(in srgb,var(--info) 12%,var(--surface))}
+      .jwt-tests tbody tr:hover td{background:color-mix(in srgb,var(--text) 3%,transparent)}.jwt-notice{background:color-mix(in srgb,var(--danger) 10%,var(--surface))}
+    }
   `;
   document.head.append(style);
 }
@@ -484,7 +521,7 @@ function renderEvents(root, events) {
 }
 async function showReport(host, root, jobId, signal, reportUrl) {
   if (!jobId) return;
-  const value = await host.request("xsec.jwt-analysis.report", { job_id: jobId, format: "markdown" });
+  const value = toolPayload(await host.request("xsec.jwt-analysis.report", { job_id: jobId, format: "markdown" }));
   if (signal.aborted) return;
   releaseUrl(reportUrl);
   const { section, actions } = card("JWT 分析报告", jobId);
@@ -509,7 +546,7 @@ async function renderWorkspace(host, root, context, signal) {
   const reportUrl = { url: "" };
   signal.addEventListener("abort", () => { window.clearTimeout(timer); releaseUrl(reportUrl); }, { once: true });
   const body = element("div", undefined, "jwt-root");
-  const diagnostics = await host.request("xsec.jwt-analysis.diagnostics", {});
+  const diagnostics = toolPayload(await host.request("xsec.jwt-analysis.diagnostics", {}));
   if (signal.aborted) return;
   const header = element("header", undefined, "jwt-header"), titles = element("div"), headerActions = element("div", undefined, "jwt-header-actions");
   titles.append(element("h1", "JWT 分析"), element("p", `项目任务 · ${context?.project?.projectId || "当前项目"}`));
@@ -518,7 +555,7 @@ async function renderWorkspace(host, root, context, signal) {
   headerActions.append(reportButton, refreshButton);
   header.append(titles, headerActions);
   const runtime = element("div", undefined, "jwt-runtime");
-  runtime.append(element("span", `Sidecar ${diagnostics.sidecar}`, "jwt-tag"), element("span", `jwt_tool ${diagnostics.jwt_tool_version}`, "jwt-tag"));
+  runtime.append(element("span", `Sidecar ${knownText(diagnostics.sidecar)}`, "jwt-tag"), element("span", `jwt_tool ${knownText(diagnostics.jwt_tool_version)}`, "jwt-tag"));
   const jobSelect = element("select", undefined, "jwt-job-select");
   jobSelect.setAttribute("aria-label", "分析任务");
   const notice = element("div"), evidenceView = element("div"), content = element("div", undefined, "jwt-root"), reportView = element("div");
@@ -532,8 +569,13 @@ async function renderWorkspace(host, root, context, signal) {
   jobView.style.padding = "0";
   content.append(empty, jobView);
   body.append(header, runtime, jobSelect, notice, evidenceView, content, reportView); root.replaceChildren(body);
-  const openEvidence = async (evidenceId) => {
-    const evidence = await host.request("xsec.jwt-analysis.evidence.get", { evidence_id: evidenceId });
+  // 报告和证据的失败写在各自的区域里：轮询刷新会清空 notice，所以不能放在那里。
+  const showActionFailure = (target, label) => (error) => {
+    if (signal.aborted) return;
+    target.replaceChildren(element("div", `${label}：${error?.message || error}`, "jwt-notice"));
+  };
+  const loadEvidence = async (evidenceId) => {
+    const evidence = toolPayload(await host.request("xsec.jwt-analysis.evidence.get", { evidence_id: evidenceId }));
     if (signal.aborted) return;
     const { section, actions } = card("脱敏证据", evidenceId);
     section.classList.add("focus");
@@ -544,13 +586,14 @@ async function renderWorkspace(host, root, context, signal) {
     section.append(jsonBlock(evidence)); evidenceView.replaceChildren(section);
     section.scrollIntoView({ block: "nearest" });
   };
+  const openEvidence = (evidenceId) => loadEvidence(evidenceId).catch(showActionFailure(evidenceView, "读取脱敏证据失败"));
   const summarySlot = element("div"), tokensSlot = element("div"), weakSlot = element("div"), candidatesSlot = element("div"), eventsSlot = element("div");
   const matrix = testMatrix(openEvidence, signal);
   jobView.append(summarySlot, tokensSlot, weakSlot, candidatesSlot, matrix.section, eventsSlot);
   const refresh = async (revision) => {
     if (signal.aborted) return;
     const current = () => !signal.aborted && revision === refreshRevision;
-    const result = await host.request("xsec.jwt-analysis.jobs.list", { limit: 100 });
+    const result = toolPayload(await host.request("xsec.jwt-analysis.jobs.list", { limit: 100 }));
     if (!current()) return;
     const jobs = result.items || [];
     const previous = selected;
@@ -570,9 +613,9 @@ async function renderWorkspace(host, root, context, signal) {
       rendered = "";
       return;
     }
-    const job = await host.request("xsec.jwt-analysis.jobs.get", { job_id: selected });
+    const job = toolPayload(await host.request("xsec.jwt-analysis.jobs.get", { job_id: selected }));
     if (!current()) return;
-    const events = await host.request("xsec.jwt-analysis.jobs.events", { job_id: selected, cursor: 0 });
+    const events = toolPayload(await host.request("xsec.jwt-analysis.jobs.events", { job_id: selected, cursor: 0 }));
     if (!current()) return;
     // 内容没变就不重画：定时刷新不打断正在看的滚动位置和选中的文字。
     const snapshot = JSON.stringify([job, events]);
@@ -613,7 +656,7 @@ async function renderWorkspace(host, root, context, signal) {
     void refreshAndSchedule();
   }, { signal });
   refreshButton.addEventListener("click", () => void refreshAndSchedule(), { signal });
-  reportButton.addEventListener("click", () => void showReport(host, reportView, selected, signal, reportUrl), { signal });
+  reportButton.addEventListener("click", () => void showReport(host, reportView, selected, signal, reportUrl).catch(showActionFailure(reportView, "读取 JWT 报告失败")), { signal });
   await refreshAndSchedule();
 }
 
@@ -744,6 +787,8 @@ function boundedInput(field, min, max) {
 
 export async function activate(host) {
   ensureStyles();
+  const lifetime = new AbortController();
+  followHostColorMode(lifetime.signal);
   console.debug("frontend.activate", { apiVersion: host.apiVersion });
   let mountedRoot;
   let view;
@@ -776,6 +821,7 @@ export async function activate(host) {
     },
     dispose() {
       disposed = true;
+      lifetime.abort();
       view?.abort();
       mountedRoot?.replaceChildren();
       mountedRoot = undefined;
