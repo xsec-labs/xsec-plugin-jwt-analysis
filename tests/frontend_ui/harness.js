@@ -1,0 +1,457 @@
+// Browser checks for the JWT analysis frontend. run.mjs opens page.html in headless
+// Chrome. The frontend under test is served at /frontend/index.js; the fake host below
+// answers the RPC names the Desktop host serves, with fixed data.
+
+const JOB_ID = "job-1";
+const DEFAULT_VIEWPORT = { width: 1040, height: 900 };
+const PRIMARY_FILL = "rgb(1, 105, 204)";
+const WHITE = "rgb(255, 255, 255)";
+const LIGHT_SURFACE = "rgb(255, 255, 255)";
+const DARK_SURFACE = "rgb(25, 25, 28)";
+
+// Values the Desktop host sends as --xsec-<key>, from themeVars in go/internal/app/webplugins.go.
+const HOST_THEMES = {
+  light: {
+    "window-background": "#f7f7f8", "content-surface": "#ffffff", "bg-subtle": "#f0f0f2", "bg-hover": "#eaeaed",
+    "text-primary": "#18181b", "text-secondary": "#62626b", "text-accent": "#0169cc", "accent": "#015fb8",
+    "border-default": "#dcdce1", "border-subtle": "#dcdce1", "status-error": "#b42318", "status-success": "#187344",
+    "status-warning": "#8a5700", "radius-md": "8px", "radius-lg": "12px", "on-primary": "#ffffff", "on-accent": "#ffffff",
+    "color-mode": "light", "density": "comfortable", "reduced-motion": "false",
+  },
+  dark: {
+    "window-background": "#111113", "content-surface": "#19191c", "bg-subtle": "#232327", "bg-hover": "#2d2d33",
+    "text-primary": "#f4f4f5", "text-secondary": "#a1a1aa", "text-accent": "#0169cc", "accent": "#67a5e0",
+    "border-default": "#35353c", "border-subtle": "#35353c", "status-error": "#ff938a", "status-success": "#7ad6a0",
+    "status-warning": "#e9bd70", "radius-md": "8px", "radius-lg": "12px", "on-primary": "#ffffff", "on-accent": "#ffffff",
+    "color-mode": "dark", "density": "comfortable", "reduced-motion": "false",
+  },
+};
+const THEME_KEYS = Object.keys(HOST_THEMES.light);
+
+const TOKENS = [
+  { token_fingerprint: "tok-hs", algorithm: "HS256", key_id: "k1", header: { alg: "HS256", typ: "JWT", kid: "k1" },
+    payload: { sub: "alice", role: "user" }, signature: "dGVzdC1zaWduYXR1cmU" },
+  { token_fingerprint: "tok-rs", algorithm: "RS256", header: { alg: "RS256", typ: "JWT" },
+    payload: { sub: "bob", admin: true }, signature: "c2Vjb25kLXNpZw" },
+];
+const TESTS = [
+  { test_id: "weak-secret", token_fingerprint: "tok-hs", status: "vulnerable", severity: "high", cve: "CVE-2022-23529",
+    confidence: "confirmed", evidence_id: "ev-1", details: { reason: "密钥命中 jwt-common" } },
+  { test_id: "alg-none", token_fingerprint: "tok-rs", status: "candidate", severity: "medium", cve: "CVE-2015-9235",
+    confidence: "medium", evidence_id: "ev-2", details: { reason: "未签名令牌被接受" } },
+  { test_id: "kid-injection", token_fingerprint: "tok-hs", status: "not_run", severity: "low", cve: "", details: {} },
+  { test_id: "jku-header", token_fingerprint: "tok-rs", status: "not_vulnerable", severity: "informational", cve: "", details: {} },
+];
+const EXTRA_TEST = { test_id: "exp-alg", token_fingerprint: "tok-rs", status: "not_run", severity: "low", cve: "", details: {} };
+const EVENTS = [
+  { stage: "parse-tokens", status: "completed", created_at: "2026-12-07T08:00:01Z" },
+  { stage: "weak-secret", status: "completed", created_at: "2026-12-07T08:00:04Z" },
+  { stage: "algorithm", status: "running", created_at: "2026-12-07T08:00:06Z" },
+];
+const REPORT_MARKDOWN = [
+  "# JWT 分析报告 job-1",
+  "",
+  "## 概要",
+  "",
+  "本次分析了 **2** 个令牌，确认 `1` 项风险。",
+  "",
+  "1. 更换弱密钥",
+  "2. 禁用 `none` 算法",
+  "",
+  "- 复核 `kid` 取值",
+  "- 保留脱敏证据",
+  "",
+  "| 测试 | CVE | 状态 | 严重性 |",
+  "| --- | --- | --- | --- |",
+  "| weak-secret | CVE-2022-23529 | 确认风险 | 高 |",
+  "| alg-none | CVE-2015-9235 | 候选 | 中 |",
+  "| jku-header | — | 未发现 | 信息 |",
+].join("\n");
+const SETTINGS = {
+  wordlists: ["jwt-common"], custom_wordlists: [], rate_limit: 10, request_timeout_seconds: 10,
+  max_concurrent_jobs: 2, max_requests_per_job: 100, redirect_policy: "disabled", tls_verify: true,
+  evidence_redaction: "standard", public_key: "",
+};
+const WORKSPACE_CONTEXT = { project: { projectId: "demo-project" } };
+const SETTINGS_CONTEXT = { kind: "settings-page", project: { projectId: "demo-project" } };
+
+function job(overrides = {}) {
+  return {
+    job_id: JOB_ID, status: "completed", profile: "full", created_at: "2026-12-07T08:00:00Z",
+    tokens: structuredClone(TOKENS), tests: structuredClone(TESTS),
+    wordlist_runs: [{ wordlist_id: "jwt-common", candidates: 120, invalid_utf8: 2, token_fingerprint: "tok-hs", matched: true }],
+    ...overrides,
+  };
+}
+
+// Answers the host RPCs the frontend calls and records every call for the checks.
+function fakeHost(overrides = {}) {
+  const replies = {
+    "xsec.jwt-analysis.diagnostics": () => ({ sidecar: "ready", jwt_tool_version: "0.4.2" }),
+    "xsec.jwt-analysis.jobs.list": () => ({ items: [{ job_id: JOB_ID, status: "completed" }] }),
+    "xsec.jwt-analysis.jobs.get": () => job(),
+    "xsec.jwt-analysis.jobs.events": () => ({ items: EVENTS }),
+    "xsec.jwt-analysis.report": () => ({ report: REPORT_MARKDOWN }),
+    "xsec.jwt-analysis.evidence.get": (params) => ({ evidence_id: params.evidence_id, request: { method: "POST", path: "/login" }, response: { status: 401 } }),
+    "xsec.plugin.config.get": () => ({ value: structuredClone(SETTINGS) }),
+    "xsec.plugin.config.set": () => ({ ok: true }),
+    ...overrides,
+  };
+  const calls = [];
+  return {
+    apiVersion: 1,
+    calls,
+    request(method, params) {
+      calls.push({ method, params });
+      return new Promise((resolve) => {
+        if (!(method in replies)) throw new Error(`unexpected host call ${method}`);
+        resolve(replies[method](params));
+      });
+    },
+  };
+}
+
+function applyTheme(name) {
+  const style = document.documentElement.style;
+  for (const key of THEME_KEYS) {
+    if (name) style.setProperty(`--xsec-${key}`, HOST_THEMES[name][key]);
+    else style.removeProperty(`--xsec-${key}`);
+  }
+}
+
+let active = null;
+function cleanup() {
+  active?.dispose();
+  active = null;
+  document.body.replaceChildren();
+}
+
+async function mountView(host, context) {
+  cleanup();
+  const { activate } = await import("/frontend/index.js");
+  const root = document.createElement("main");
+  document.body.append(root);
+  const frontend = await activate(host);
+  active = frontend;
+  await frontend.mount(root, context);
+  return { root, frontend };
+}
+
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+const $ = (selector, scope = document) => scope.querySelector(selector);
+const $$ = (selector, scope = document) => [...scope.querySelectorAll(selector)];
+
+function expect(actual, expected, message) {
+  if (actual !== expected) throw new Error(`${message}: expected ${JSON.stringify(expected)}, got ${JSON.stringify(actual)}`);
+}
+
+// Colours compare as sRGB, so "oklch(1 0 0)" and "rgb(255, 255, 255)" count as the same colour.
+// An unparsable value leaves the sentinel fill, which matches no expected colour.
+function srgb(value) {
+  const canvas = document.createElement("canvas");
+  canvas.width = 1;
+  canvas.height = 1;
+  const ctx = canvas.getContext("2d", { willReadFrequently: true });
+  ctx.fillStyle = "rgb(1, 2, 3)";
+  ctx.fillStyle = value;
+  ctx.clearRect(0, 0, 1, 1);
+  ctx.fillRect(0, 0, 1, 1);
+  const [r, g, b, a] = ctx.getImageData(0, 0, 1, 1).data;
+  return a === 255 ? `rgb(${r}, ${g}, ${b})` : `rgba(${r}, ${g}, ${b}, ${a})`;
+}
+
+function expectColor(actual, expected, message) {
+  expect(srgb(actual), srgb(expected), message);
+}
+
+async function waitFor(check, message, timeout = 5000) {
+  const started = performance.now();
+  for (;;) {
+    const value = check();
+    if (value) return value;
+    if (performance.now() - started > timeout) throw new Error(`timed out waiting for ${message}`);
+    await sleep(50);
+  }
+}
+
+function cardByTitle(title) {
+  return $$("section.jwt-card").find((section) => section.querySelector("h2")?.textContent === title) ?? null;
+}
+
+function fieldInput(labelText) {
+  const label = $$("label.jwt-field").find((node) => node.firstElementChild?.textContent === labelText);
+  if (!label) throw new Error(`no field labelled ${labelText}`);
+  return label.querySelector(":scope > :is(input, select, textarea)");
+}
+
+function pick(select, value) {
+  select.value = value;
+  select.dispatchEvent(new Event("change"));
+}
+
+function typeInto(input, text) {
+  input.value = text;
+  input.dispatchEvent(new Event("input"));
+}
+
+function openReport() {
+  $('button[title="报告预览 / 下载"]').click();
+}
+
+function shownNode(selector) {
+  const node = $(selector);
+  return node && !node.hidden ? node : null;
+}
+
+function assertNoOverflow(label) {
+  const html = document.documentElement;
+  if (html.scrollWidth > html.clientWidth) throw new Error(`${label}: horizontal overflow ${html.scrollWidth} > ${html.clientWidth}`);
+}
+
+function withTimeout(promise, ms, label) {
+  let timer;
+  const timeout = new Promise((_, reject) => {
+    timer = setTimeout(() => reject(new Error(`${label} timed out after ${ms} ms`)), ms);
+  });
+  return Promise.race([promise, timeout]).finally(() => clearTimeout(timer));
+}
+
+const CASES = [];
+function test(name, options, body) {
+  CASES.push({
+    name,
+    scheme: options.scheme ?? "light",
+    viewport: options.viewport ?? DEFAULT_VIEWPORT,
+    theme: options.theme,
+    body,
+  });
+}
+
+test("host light theme: primary button uses the host fill and on-primary text", { theme: "light" }, async () => {
+  await mountView(fakeHost(), SETTINGS_CONTEXT);
+  const save = $("button.primary");
+  expectColor(getComputedStyle(save).backgroundColor, PRIMARY_FILL, "primary fill");
+  expectColor(getComputedStyle(save).color, WHITE, "primary text");
+});
+
+test("host dark theme: primary button keeps the fill and white text", { theme: "dark", scheme: "dark" }, async () => {
+  await mountView(fakeHost(), SETTINGS_CONTEXT);
+  const save = $("button.primary");
+  expectColor(getComputedStyle(save).backgroundColor, PRIMARY_FILL, "primary fill in dark");
+  expectColor(getComputedStyle(save).color, WHITE, "primary text in dark");
+  expectColor(getComputedStyle($(".jwt-settings")).backgroundColor, DARK_SURFACE, "dark surface");
+});
+
+test("focus ring uses the host accent in light and dark", { theme: "light" }, async () => {
+  for (const [theme, ring] of [["light", "rgb(1, 95, 184)"], ["dark", "rgb(103, 165, 224)"]]) {
+    applyTheme(theme);
+    await mountView(fakeHost(), SETTINGS_CONTEXT);
+    const rate = fieldInput("主动请求速率（每分钟）");
+    rate.focus();
+    expect(rate.matches(":focus-visible"), true, `${theme}: focus-visible`);
+    expectColor(getComputedStyle(rate).outlineColor, ring, `${theme}: focus ring`);
+  }
+});
+
+test("without host variables the surface follows the light system scheme", { scheme: "light", theme: null }, async () => {
+  await mountView(fakeHost(), SETTINGS_CONTEXT);
+  expectColor(getComputedStyle($(".jwt-settings")).backgroundColor, LIGHT_SURFACE, "light fallback surface");
+});
+
+test("without host variables the surface follows the dark system scheme", { scheme: "dark", theme: null }, async () => {
+  await mountView(fakeHost(), SETTINGS_CONTEXT);
+  expectColor(getComputedStyle($(".jwt-settings")).backgroundColor, DARK_SURFACE, "dark fallback surface");
+});
+
+test("no RockYou checkbox or badge on the workspace or settings", { theme: "light" }, async () => {
+  await mountView(fakeHost(), SETTINGS_CONTEXT);
+  const checkboxes = $$("label.jwt-check").map((label) => label.textContent);
+  expect(checkboxes.includes("启用 jwt-common 字典"), true, "jwt-common checkbox");
+  expect(checkboxes.some((text) => /rockyou/i.test(text)), false, "RockYou checkbox");
+  await mountView(fakeHost(), WORKSPACE_CONTEXT);
+  const badges = $$(".jwt-badge, .jwt-tag").map((node) => node.textContent);
+  expect(badges.some((text) => /rockyou/i.test(text)), false, "RockYou badge");
+  expect(/rockyou/i.test(document.body.textContent), false, "RockYou text on the workspace");
+});
+
+test("save sends the jwt-common wordlist and confirms", { theme: "light" }, async () => {
+  const host = fakeHost();
+  await mountView(host, SETTINGS_CONTEXT);
+  $("button.primary").click();
+  const sent = await waitFor(() => host.calls.find((call) => call.method === "xsec.plugin.config.set"), "config.set call");
+  expect(sent.params.key, "analysis", "config key");
+  expect(JSON.stringify(sent.params.value.wordlists), JSON.stringify(["jwt-common"]), "wordlists");
+  const saved = await waitFor(() => shownNode(".jwt-saved"), "saved confirmation");
+  expect(saved.textContent, "已保存", "saved text");
+  expect($("button.primary").disabled, false, "save button enabled again");
+});
+
+test("custom wordlist paths are split by line and add the custom list", { theme: "light" }, async () => {
+  const host = fakeHost();
+  await mountView(host, SETTINGS_CONTEXT);
+  fieldInput("自定义字典路径，每行一个").value = " /data/a.txt \n\n/data/b.tar.gz\n";
+  $("button.primary").click();
+  const sent = await waitFor(() => host.calls.find((call) => call.method === "xsec.plugin.config.set"), "config.set call");
+  expect(JSON.stringify(sent.params.value.custom_wordlists), JSON.stringify(["/data/a.txt", "/data/b.tar.gz"]), "custom paths");
+  expect(JSON.stringify(sent.params.value.wordlists), JSON.stringify(["jwt-common", "custom"]), "wordlist ids");
+});
+
+test("save failure shows the error inline and keeps the form usable", { theme: "light" }, async () => {
+  const host = fakeHost({ "xsec.plugin.config.set": () => { throw new Error("磁盘已满"); } });
+  await mountView(host, SETTINGS_CONTEXT);
+  $("button.primary").click();
+  const notice = await waitFor(() => shownNode(".jwt-notice"), "failure notice");
+  expect(notice.textContent, "保存失败：磁盘已满", "notice text");
+  expect($(".jwt-saved").hidden, true, "no success message after a failure");
+  expect($("button.primary").disabled, false, "save button enabled again");
+});
+
+test("out-of-range numbers block the save and explain the allowed range", { theme: "light" }, async () => {
+  const host = fakeHost();
+  await mountView(host, SETTINGS_CONTEXT);
+  const rate = fieldInput("主动请求速率（每分钟）");
+  typeInto(rate, "0");
+  $("button.primary").click();
+  expect(host.calls.some((call) => call.method === "xsec.plugin.config.set"), false, "no save request");
+  const note = rate.parentElement.querySelector("small");
+  expect(note.hidden, false, "range note shown");
+  expect(note.textContent, "请输入 1 到 60 的整数", "range note text");
+});
+
+test("report preview renders the table head, body rows and list styles", { theme: "light" }, async () => {
+  await mountView(fakeHost(), WORKSPACE_CONTEXT);
+  openReport();
+  const markdown = await waitFor(() => $(".jwt-markdown"), "report preview");
+  expect(JSON.stringify($$("thead th", markdown).map((node) => node.textContent)), JSON.stringify(["测试", "CVE", "状态", "严重性"]), "table head");
+  expect($$("tbody tr", markdown).length, 3, "table body rows");
+  expect(getComputedStyle($("ol", markdown)).listStyleType, "decimal", "ordered list style");
+  expect(getComputedStyle($("ul", markdown)).listStyleType, "disc", "unordered list style");
+});
+
+test("report download stays valid until the report view closes", { theme: "light" }, async () => {
+  await mountView(fakeHost(), WORKSPACE_CONTEXT);
+  openReport();
+  const link = await waitFor(() => $("a[download]"), "download link");
+  const href = link.href;
+  expect(href.startsWith("blob:"), true, "download uses a blob URL");
+  link.click();
+  await sleep(1500);
+  expect(await fetch(href).then((response) => response.text()), REPORT_MARKDOWN, "blob readable after the click");
+  $('button[aria-label="关闭报告"]').click();
+  const revoked = await fetch(href).then(() => false, () => true);
+  expect(revoked, true, "blob revoked when the report closes");
+});
+
+test("CVE input keeps focus and text when a refresh changes the data", { theme: "light" }, async () => {
+  let reads = 0;
+  const host = fakeHost({
+    "xsec.jwt-analysis.jobs.get": () => {
+      reads += 1;
+      return job({ tests: reads > 1 ? [...structuredClone(TESTS), structuredClone(EXTRA_TEST)] : structuredClone(TESTS) });
+    },
+  });
+  await mountView(host, WORKSPACE_CONTEXT);
+  const cve = $('input[aria-label="CVE"]');
+  const subtitle = cardByTitle("安全测试矩阵").querySelector(".jwt-card-subtitle");
+  expect(subtitle.textContent, "4 项测试", "initial count");
+  cve.focus();
+  typeInto(cve, "CVE-2022");
+  await waitFor(() => subtitle.textContent === "5 项测试", "refreshed count", 8000);
+  expect(document.activeElement, cve, "focus kept after refresh");
+  expect(cve.value, "CVE-2022", "typed text kept after refresh");
+});
+
+test("status, algorithm and CVE filters narrow the test matrix", { theme: "light" }, async () => {
+  await mountView(fakeHost(), WORKSPACE_CONTEXT);
+  const matrix = cardByTitle("安全测试矩阵");
+  const rows = () => $$("table.jwt-tests tbody tr", matrix).map((row) => row.firstElementChild.textContent);
+  const status = $('select[aria-label="状态"]');
+  const algorithm = $('select[aria-label="算法"]');
+  const cve = $('input[aria-label="CVE"]');
+  expect(JSON.stringify(rows()), JSON.stringify(["weak-secret", "alg-none", "kid-injection", "jku-header"]), "all rows");
+  expect(JSON.stringify([...algorithm.options].map((option) => option.textContent)), JSON.stringify(["全部算法", "HS256", "RS256"]), "algorithm options");
+  pick(status, "vulnerable");
+  expect(JSON.stringify(rows()), JSON.stringify(["weak-secret"]), "vulnerable only");
+  pick(status, "all");
+  pick(algorithm, "RS256");
+  expect(JSON.stringify(rows()), JSON.stringify(["alg-none", "jku-header"]), "RS256 tokens");
+  pick(status, "candidate");
+  expect(JSON.stringify(rows()), JSON.stringify(["alg-none"]), "RS256 candidates");
+  pick(status, "all");
+  pick(algorithm, "all");
+  typeInto(cve, "2022");
+  expect(JSON.stringify(rows()), JSON.stringify(["weak-secret"]), "CVE filter");
+  typeInto(cve, "zzz");
+  expect(rows().length, 0, "no rows for an unknown CVE");
+  const empty = $$("p", matrix).find((node) => node.textContent === "没有匹配的测试");
+  expect(empty.hidden, false, "empty message shown");
+});
+
+test("evidence button opens the redacted evidence for its row", { theme: "light" }, async () => {
+  const host = fakeHost();
+  await mountView(host, WORKSPACE_CONTEXT);
+  const row = $$("table.jwt-tests tbody tr").find((node) => node.firstElementChild.textContent === "weak-secret");
+  row.querySelector("button").click();
+  const evidence = await waitFor(() => cardByTitle("脱敏证据"), "evidence card");
+  expect(evidence.querySelector(".jwt-card-subtitle").textContent, "ev-1", "evidence id");
+  expect(host.calls.some((call) => call.method === "xsec.jwt-analysis.evidence.get" && call.params.evidence_id === "ev-1"), true, "evidence RPC");
+});
+
+test("dispose stops host polling and rejects later updates", { theme: "light" }, async () => {
+  const host = fakeHost();
+  const { frontend } = await mountView(host, WORKSPACE_CONTEXT);
+  await sleep(200);
+  frontend.dispose();
+  const before = host.calls.length;
+  await sleep(3000);
+  expect(host.calls.length, before, "host calls after dispose");
+  const rejected = await frontend.update(WORKSPACE_CONTEXT).then(() => false, (error) => /disposed/.test(error.message));
+  expect(rejected, true, "update after dispose rejects");
+});
+
+test("320px viewport: workspace, report and settings do not overflow", { viewport: { width: 320, height: 800 }, theme: "light" }, async () => {
+  await mountView(fakeHost(), WORKSPACE_CONTEXT);
+  assertNoOverflow("workspace");
+  openReport();
+  await waitFor(() => $(".jwt-markdown"), "report preview");
+  assertNoOverflow("report");
+  await mountView(fakeHost(), SETTINGS_CONTEXT);
+  assertNoOverflow("settings");
+});
+
+async function runCase(name) {
+  const entry = CASES.find((candidate) => candidate.name === name);
+  if (!entry) return { name, ok: false, error: "unknown case" };
+  try {
+    applyTheme(entry.theme);
+    await withTimeout(entry.body(), 30000, name);
+    return { name, ok: true };
+  } catch (error) {
+    return { name, ok: false, error: error?.message || String(error) };
+  } finally {
+    cleanup();
+    applyTheme(undefined);
+  }
+}
+
+// Used by run.mjs for the screenshots: mounts one view under one host theme and returns the
+// page height so the capture can cover the whole view.
+async function setupView(view, theme) {
+  applyTheme(theme);
+  if (view === "settings") {
+    await mountView(fakeHost(), SETTINGS_CONTEXT);
+  } else {
+    await mountView(fakeHost(), WORKSPACE_CONTEXT);
+    if (view === "report") {
+      openReport();
+      await waitFor(() => $(".jwt-markdown"), "report preview");
+    }
+  }
+  return Math.max(DEFAULT_VIEWPORT.height, Math.ceil(document.documentElement.scrollHeight));
+}
+
+window.jwtFrontendTests = {
+  cases: CASES.map(({ name, scheme, viewport }) => ({ name, scheme, viewport })),
+  run: runCase,
+  setupView,
+};
