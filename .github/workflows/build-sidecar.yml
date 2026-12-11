@@ -3,6 +3,7 @@ name: Build JWT Analysis Sidecar
 on:
   push:
     branches: [main, beta]
+    tags: ["v*"]
   pull_request:
   workflow_dispatch:
 
@@ -42,9 +43,12 @@ jobs:
         shell: bash
       - run: python scripts/build_sidecar.py --output dist/${{ matrix.executable }}
       - run: python scripts/verify_sidecar.py dist/${{ matrix.executable }}
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+      # Pull requests only build and verify; the platform binaries are kept
+      # for the Factory recipe from pushes to main, beta and release tags.
+      - if: github.event_name != 'pull_request'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: jwt-analysis-${{ matrix.target }}
           path: dist/${{ matrix.executable }}
           if-no-files-found: error
-          retention-days: 7
+          retention-days: 3
