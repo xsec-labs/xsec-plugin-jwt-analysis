@@ -118,6 +118,22 @@ function fakeHost(overrides = {}) {
   };
 }
 
+function hostWithState(overrides = {}, initialState = undefined) {
+  let stored = initialState === undefined ? undefined : JSON.parse(JSON.stringify(initialState));
+  const stateUpdates = [];
+  const base = fakeHost(overrides);
+  return {
+    ...base,
+    apiVersion: 2,
+    stateUpdates,
+    getState() { return stored; },
+    setState(value, options) {
+      stored = value === undefined ? undefined : JSON.parse(JSON.stringify(value));
+      stateUpdates.push({ value: stored, dirty: Boolean(options?.dirty) });
+    },
+  };
+}
+
 function applyTheme(name) {
   const style = document.documentElement.style;
   for (const key of THEME_KEYS) {
@@ -193,12 +209,12 @@ function fieldInput(labelText) {
 
 function pick(select, value) {
   select.value = value;
-  select.dispatchEvent(new Event("change"));
+  select.dispatchEvent(new Event("change", { bubbles: true }));
 }
 
 function typeInto(input, text) {
   input.value = text;
-  input.dispatchEvent(new Event("input"));
+  input.dispatchEvent(new Event("input", { bubbles: true }));
 }
 
 function openReport() {
@@ -502,6 +518,87 @@ test("a host mode change reaches the open view, and dispose releases it", { them
   await waitFor(() => document.documentElement.style.colorScheme === "dark", "dark after the host switches");
   frontend.dispose();
   expect(document.documentElement.style.colorScheme, "", "colour scheme released on dispose");
+});
+
+test("workspace recycle restores selected job, matrix filters, evidence, report and scroll", { theme: "light" }, async () => {
+  const twoJobs = {
+    "xsec.jwt-analysis.jobs.list": () => toolResult({ items: [{ job_id: JOB_ID, status: "completed" }, { job_id: "job-2", status: "completed" }] }),
+    "xsec.jwt-analysis.jobs.get": (params) => toolResult(job({ job_id: params.job_id })),
+    "xsec.jwt-analysis.report": (params) => toolResult({ report: `# JWT 分析报告 ${params.job_id}\n\n已恢复报告` }),
+  };
+  const firstHost = hostWithState(twoJobs);
+  const { frontend } = await mountView(firstHost, WORKSPACE_CONTEXT);
+  pick($(".jwt-job-select"), "job-2");
+  await waitFor(() => firstHost.calls.some((call) => call.method === "xsec.jwt-analysis.jobs.get" && call.params.job_id === "job-2"), "job-2 loaded");
+  pick($('select[aria-label="状态"]'), "candidate");
+  pick($('select[aria-label="严重性"]'), "medium");
+  pick($('select[aria-label="算法"]'), "RS256");
+  typeInto($('input[aria-label="CVE"]'), "2015");
+  $$("table.jwt-tests tbody tr")[0].querySelector("button").click();
+  await waitFor(() => cardByTitle("脱敏证据"), "evidence opened");
+  openReport();
+  await waitFor(() => $(".jwt-markdown"), "report opened");
+  window.scrollTo(0, 120);
+  const snapshot = JSON.parse(JSON.stringify(frontend.serializeState()));
+  expect(snapshot.selectedJobId, "job-2", "serialized job");
+  expect(snapshot.evidenceId, "ev-2", "serialized evidence");
+  expect(snapshot.reportOpen, true, "serialized reportOpen");
+  frontend.dispose();
+  window.scrollTo(0, 0);
+
+  const secondHost = hostWithState(twoJobs, snapshot);
+  await mountView(secondHost, WORKSPACE_CONTEXT);
+  expect($(".jwt-job-select").value, "job-2", "restored selected job");
+  expect($('select[aria-label="状态"]').value, "candidate", "restored status filter");
+  expect($('select[aria-label="严重性"]').value, "medium", "restored severity filter");
+  expect($('select[aria-label="算法"]').value, "RS256", "restored algorithm filter");
+  expect($('input[aria-label="CVE"]').value, "2015", "restored CVE filter");
+  expect(JSON.stringify($$("table.jwt-tests tbody tr").map((row) => row.firstElementChild.textContent)), JSON.stringify(["alg-none"]), "filtered matrix rows");
+  const restoredEvidence = await waitFor(() => cardByTitle("脱敏证据"), "restored evidence");
+  expect(restoredEvidence.querySelector(".jwt-card-subtitle").textContent, "ev-2", "restored evidence id");
+  const restoredReport = await waitFor(() => cardByTitle("JWT 分析报告"), "restored report");
+  expect(restoredReport.querySelector(".jwt-card-subtitle").textContent, "job-2", "restored report job");
+  expect(window.scrollY > 0, true, "restored scroll position");
+});
+
+test("settings recycle restores unsaved draft, excludes private keys, and clears on save", { theme: "light" }, async () => {
+  const firstHost = hostWithState();
+  const { frontend } = await mountView(firstHost, SETTINGS_CONTEXT);
+  expect(frontend.serializeState(), undefined, "clean settings has no draft");
+  typeInto(fieldInput("主动请求速率（每分钟）"), "42");
+  typeInto(fieldInput("自定义字典路径，每行一个"), "/tmp/words.txt");
+  typeInto(fieldInput("RS/HS 混淆测试公钥（PEM，可选）"), "-----BEGIN PRIVATE KEY-----\nSECRET\n-----END PRIVATE KEY-----");
+  expect(frontend.serializeState().draftFields.publicKey, "", "private key never enters snapshot");
+  typeInto(fieldInput("RS/HS 混淆测试公钥（PEM，可选）"), "-----BEGIN PUBLIC KEY-----\nMIIB\n-----END PUBLIC KEY-----");
+  expect(firstHost.stateUpdates.at(-1)?.dirty, true, "dirty flag set on edit");
+  const snapshot = JSON.parse(JSON.stringify(frontend.serializeState()));
+  frontend.dispose();
+
+  const secondHost = hostWithState({}, snapshot);
+  const { frontend: restored } = await mountView(secondHost, SETTINGS_CONTEXT);
+  expect(fieldInput("主动请求速率（每分钟）").value, "42", "restored rate draft");
+  expect(fieldInput("自定义字典路径，每行一个").value, "/tmp/words.txt", "restored paths draft");
+  expect(fieldInput("RS/HS 混淆测试公钥（PEM，可选）").value.includes("BEGIN PUBLIC KEY"), true, "restored public key draft");
+  $("button.primary").click();
+  await waitFor(() => shownNode(".jwt-saved"), "saved confirmation");
+  expect(restored.serializeState(), undefined, "draft cleared after save");
+  expect(secondHost.stateUpdates.at(-1)?.dirty, false, "dirty cleared after save");
+});
+
+test("workspace recycle falls back cleanly when restored job or evidence no longer exists", { theme: "light" }, async () => {
+  const stale = {
+    version: 1,
+    kind: "workspace",
+    projectId: "demo-project",
+    selectedJobId: "job-deleted",
+    filters: { status: "all", severity: "all", algorithm: "all", cve: "" },
+    evidenceId: "ev-deleted",
+    reportOpen: false,
+    scrollTop: 0,
+  };
+  await mountView(hostWithState({}, stale), WORKSPACE_CONTEXT);
+  expect($(".jwt-job-select").value, JOB_ID, "falls back to existing job");
+  expect(cardByTitle("脱敏证据"), null, "missing evidence not opened");
 });
 
 async function runCase(name) {
