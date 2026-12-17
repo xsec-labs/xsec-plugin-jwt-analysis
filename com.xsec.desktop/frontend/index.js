@@ -29,6 +29,9 @@ const SUMMARY_STATUSES = ["vulnerable", "candidate", "not_vulnerable", "not_run"
 const PROFILE = { full: "完整测试", passive: "被动分析" };
 const CONFIDENCE = { confirmed: "已确认", high: "高", medium: "中", low: "低" };
 const POLL_INTERVAL_MS = 2500;
+const STATE_SCHEMA_VERSION = 1;
+const PRIVATE_KEY_MARKER = /PRIVATE\s+KEY/i;
+const DEFAULT_FILTERS = Object.freeze({ status: "all", severity: "all", algorithm: "all", cve: "" });
 const SVG_NS = "http://www.w3.org/2000/svg";
 const ICONS = {
   refresh: "M20 11a8 8 0 1 0-2.3 5.7M20 4v7h-7",
@@ -52,6 +55,41 @@ function toolPayload(result) {
   if (result?.structuredContent !== undefined && result.structuredContent !== null) return result.structuredContent;
   if (!text) throw new Error("JWT 分析工具没有返回内容");
   try { return JSON.parse(text); } catch { throw new Error("JWT 分析工具返回的不是 JSON"); }
+}
+function readHostState(host) {
+  return typeof host?.getState === "function" ? host.getState() : undefined;
+}
+function writeHostState(host, value, options) {
+  if (typeof host?.setState === "function") host.setState(value, options);
+}
+function normalizeFilters(raw) {
+  if (!raw || typeof raw !== "object") return { ...DEFAULT_FILTERS };
+  const status = typeof raw.status === "string" && (raw.status === "all" || Object.hasOwn(TEST_STATUS, raw.status)) ? raw.status : "all";
+  const severity = typeof raw.severity === "string" && (raw.severity === "all" || Object.hasOwn(SEVERITY, raw.severity)) ? raw.severity : "all";
+  const algorithm = typeof raw.algorithm === "string" && raw.algorithm ? raw.algorithm : "all";
+  const cve = typeof raw.cve === "string" ? raw.cve : "";
+  return { status, severity, algorithm, cve };
+}
+function readWorkspaceState(host, projectId) {
+  const raw = readHostState(host);
+  if (!raw || typeof raw !== "object" || raw.kind !== "workspace") return null;
+  if (raw.projectId && projectId && raw.projectId !== projectId) return null;
+  const scrollTop = Number.isFinite(raw.scrollTop) && raw.scrollTop > 0 ? Math.round(raw.scrollTop) : 0;
+  return {
+    selectedJobId: typeof raw.selectedJobId === "string" ? raw.selectedJobId : "",
+    filters: normalizeFilters(raw.filters),
+    evidenceId: typeof raw.evidenceId === "string" ? raw.evidenceId : "",
+    reportOpen: Boolean(raw.reportOpen),
+    scrollTop,
+  };
+}
+function readSettingsDraft(host) {
+  const raw = readHostState(host);
+  if (!raw || typeof raw !== "object" || raw.kind !== "settings" || !raw.draftFields || typeof raw.draftFields !== "object") return null;
+  return raw.draftFields;
+}
+function currentScrollTop() {
+  return Math.max(0, Math.round(window.scrollY || document.documentElement.scrollTop || 0));
 }
 // 诊断字段缺失或为空时显示“未知”，而不是 undefined。
 function knownText(value) {
@@ -445,7 +483,9 @@ function filterSelect(label, options) {
 }
 // 测试矩阵在一个工作区里只建一次：定时刷新只更新行和副标题，筛选控件与 CVE 输入框不被替换，
 // 所以输入时焦点、已输入的文字和表格的滚动位置在刷新后都保留。
-function testMatrix(openEvidence, signal) {
+function testMatrix(openEvidence, signal, options = {}) {
+  const initialFilters = normalizeFilters(options.initialFilters);
+  const onFiltersChange = options.onFiltersChange;
   const { section } = card("安全测试矩阵", "0 项测试");
   const subtitle = section.querySelector(".jwt-card-subtitle");
   const status = filterSelect("状态", [["all", "全部状态"], ...Object.entries(TEST_STATUS).map(([key, style]) => [key, style.label])]);
@@ -454,6 +494,9 @@ function testMatrix(openEvidence, signal) {
   const cve = document.createElement("input");
   Object.assign(cve, { type: "search", placeholder: "CVE" });
   cve.setAttribute("aria-label", "CVE");
+  status.value = initialFilters.status;
+  severity.value = initialFilters.severity;
+  cve.value = initialFilters.cve;
   const filterBar = element("div", undefined, "jwt-filters");
   filterBar.append(status, severity, algorithm, cve);
   const table = element("table", undefined, "jwt-tests"), head = element("thead"), header = element("tr"), rows = element("tbody");
@@ -466,23 +509,38 @@ function testMatrix(openEvidence, signal) {
   let tests = [];
   let byToken = new Map();
   let algorithmKey = "";
+  let pendingAlgorithm = initialFilters.algorithm;
+  const readFilters = () => ({
+    status: status.value,
+    severity: severity.value,
+    algorithm: pendingAlgorithm !== "all" && algorithm.value === "all" ? pendingAlgorithm : algorithm.value,
+    cve: cve.value,
+  });
   const paint = () => {
     const filters = { status: status.value, severity: severity.value, algorithm: algorithm.value, cve: cve.value };
     const shown = tests.filter((test) => matchesTest(test, filters, byToken));
     rows.replaceChildren(...shown.map((test) => testRow(test, openEvidence, signal)));
     empty.hidden = shown.length > 0;
   };
-  [status, severity, algorithm].forEach((control) => control.addEventListener("change", paint, { signal }));
-  cve.addEventListener("input", paint, { signal });
+  const onControlChange = () => {
+    pendingAlgorithm = algorithm.value;
+    paint();
+    onFiltersChange?.();
+  };
+  [status, severity, algorithm].forEach((control) => control.addEventListener("change", onControlChange, { signal }));
+  cve.addEventListener("input", onControlChange, { signal });
   return {
     section,
+    getFilters: readFilters,
     update(nextTests, tokens) {
       tests = nextTests;
       byToken = new Map(tokens.map((token) => [token.token_fingerprint, token.algorithm]));
       const values = [...new Set(tokens.map((token) => token.algorithm).filter(Boolean))];
       if (values.join("\n") !== algorithmKey) {
         algorithmKey = values.join("\n");
-        setOptions(algorithm, [["all", "全部算法"], ...values.map((value) => [value, value])], algorithm.value);
+        const target = pendingAlgorithm !== "all" ? pendingAlgorithm : algorithm.value;
+        setOptions(algorithm, [["all", "全部算法"], ...values.map((value) => [value, value])], target);
+        if (algorithm.value === target) pendingAlgorithm = "all";
       }
       subtitle.textContent = `${tests.length} 项测试`;
       paint();
@@ -519,7 +577,7 @@ function renderEvents(root, events) {
   else section.append(element("p", "暂无阶段记录", "jwt-muted"));
   root.append(section);
 }
-async function showReport(host, root, jobId, signal, reportUrl) {
+async function showReport(host, root, jobId, signal, reportUrl, options = {}) {
   if (!jobId) return;
   const value = toolPayload(await host.request("xsec.jwt-analysis.report", { job_id: jobId, format: "markdown" }));
   if (signal.aborted) return;
@@ -532,14 +590,21 @@ async function showReport(host, root, jobId, signal, reportUrl) {
   link.style.textDecoration = "none";
   const close = iconButton("关闭报告", "close");
   close.classList.add("compact");
-  close.addEventListener("click", () => { releaseUrl(reportUrl); root.replaceChildren(); }, { signal });
+  close.addEventListener("click", () => { releaseUrl(reportUrl); root.replaceChildren(); options.onClose?.(); }, { signal });
   actions.append(link, close);
   section.append(markdownBlock(value.report)); root.replaceChildren(section);
-  section.scrollIntoView({ block: "nearest" });
+  if (options.scroll !== false) section.scrollIntoView({ block: "nearest" });
 }
 
-async function renderWorkspace(host, root, context, signal) {
-  let selected = new URLSearchParams(location.search).get("job") || "";
+async function renderWorkspace(host, root, context, signal, registerSerializer) {
+  const projectId = context?.project?.projectId || "";
+  const restored = readWorkspaceState(host, projectId);
+  let selected = new URLSearchParams(location.search).get("job") || restored?.selectedJobId || "";
+  let activeEvidenceId = restored?.evidenceId || "";
+  let reportOpen = Boolean(restored?.reportOpen);
+  let pendingEvidenceId = activeEvidenceId;
+  let pendingReportOpen = reportOpen;
+  let pendingScrollTop = restored?.scrollTop || 0;
   let refreshRevision = 0;
   let timer;
   let rendered = "";
@@ -549,7 +614,7 @@ async function renderWorkspace(host, root, context, signal) {
   const diagnostics = toolPayload(await host.request("xsec.jwt-analysis.diagnostics", {}));
   if (signal.aborted) return;
   const header = element("header", undefined, "jwt-header"), titles = element("div"), headerActions = element("div", undefined, "jwt-header-actions");
-  titles.append(element("h1", "JWT 分析"), element("p", `项目任务 · ${context?.project?.projectId || "当前项目"}`));
+  titles.append(element("h1", "JWT 分析"), element("p", `项目任务 · ${projectId || "当前项目"}`));
   const reportButton = button("报告", "", "file"), refreshButton = button("刷新", "ghost", "refresh");
   reportButton.title = "报告预览 / 下载";
   headerActions.append(reportButton, refreshButton);
@@ -569,26 +634,50 @@ async function renderWorkspace(host, root, context, signal) {
   jobView.style.padding = "0";
   content.append(empty, jobView);
   body.append(header, runtime, jobSelect, notice, evidenceView, content, reportView); root.replaceChildren(body);
+  let matrix;
+  const serialize = () => ({
+    version: STATE_SCHEMA_VERSION,
+    kind: "workspace",
+    projectId,
+    selectedJobId: selected,
+    filters: matrix ? matrix.getFilters() : normalizeFilters(restored?.filters),
+    evidenceId: activeEvidenceId,
+    reportOpen,
+    scrollTop: currentScrollTop(),
+  });
+  const persistState = () => { if (!signal.aborted) writeHostState(host, serialize(), { dirty: false }); };
+  registerSerializer(serialize);
+  window.addEventListener("scroll", persistState, { signal, passive: true });
   // 报告和证据的失败写在各自的区域里：轮询刷新会清空 notice，所以不能放在那里。
   const showActionFailure = (target, label) => (error) => {
     if (signal.aborted) return;
     target.replaceChildren(element("div", `${label}：${error?.message || error}`, "jwt-notice"));
   };
-  const loadEvidence = async (evidenceId) => {
+  const loadEvidence = async (evidenceId, options = {}) => {
     const evidence = toolPayload(await host.request("xsec.jwt-analysis.evidence.get", { evidence_id: evidenceId }));
     if (signal.aborted) return;
+    activeEvidenceId = evidenceId;
+    persistState();
     const { section, actions } = card("脱敏证据", evidenceId);
     section.classList.add("focus");
     const close = iconButton("关闭证据", "close");
     close.classList.add("compact");
-    close.addEventListener("click", () => evidenceView.replaceChildren(), { signal });
+    close.addEventListener("click", () => { activeEvidenceId = ""; evidenceView.replaceChildren(); persistState(); }, { signal });
     actions.append(close);
     section.append(jsonBlock(evidence)); evidenceView.replaceChildren(section);
-    section.scrollIntoView({ block: "nearest" });
+    if (options.scroll !== false) section.scrollIntoView({ block: "nearest" });
   };
-  const openEvidence = (evidenceId) => loadEvidence(evidenceId).catch(showActionFailure(evidenceView, "读取脱敏证据失败"));
+  const openEvidence = (evidenceId, options) => loadEvidence(evidenceId, options).catch(showActionFailure(evidenceView, "读取脱敏证据失败"));
+  const openReportView = (options = {}) => showReport(host, reportView, selected, signal, reportUrl, {
+    scroll: options.scroll,
+    onClose: () => { reportOpen = false; persistState(); },
+  }).then(() => {
+    if (signal.aborted || !selected) return;
+    reportOpen = true;
+    persistState();
+  }).catch(showActionFailure(reportView, "读取 JWT 报告失败"));
   const summarySlot = element("div"), tokensSlot = element("div"), weakSlot = element("div"), candidatesSlot = element("div"), eventsSlot = element("div");
-  const matrix = testMatrix(openEvidence, signal);
+  matrix = testMatrix(openEvidence, signal, { initialFilters: restored?.filters, onFiltersChange: persistState });
   jobView.append(summarySlot, tokensSlot, weakSlot, candidatesSlot, matrix.section, eventsSlot);
   const refresh = async (revision) => {
     if (signal.aborted) return;
@@ -603,7 +692,8 @@ async function renderWorkspace(host, root, context, signal) {
       option.value = job.job_id;
       jobSelect.append(option);
     }
-    if (!selected && jobs.length) selected = jobs[0].job_id;
+    if ((!selected || !jobs.some((item) => item.job_id === selected)) && jobs.length) selected = jobs[0].job_id;
+    if (!jobs.length) selected = "";
     jobSelect.value = selected || previous;
     jobSelect.disabled = !jobs.length;
     reportButton.disabled = !selected;
@@ -627,6 +717,21 @@ async function renderWorkspace(host, root, context, signal) {
     refill(candidatesSlot, (node) => renderCandidates(node, job.tests || [], openEvidence, signal));
     matrix.update(job.tests || [], job.tokens || []);
     refill(eventsSlot, (node) => renderEvents(node, events.items || []));
+    if (pendingEvidenceId) {
+      const targetId = pendingEvidenceId;
+      pendingEvidenceId = "";
+      if ((job.tests || []).some((item) => item.evidence_id === targetId)) await openEvidence(targetId, { scroll: false });
+      else { activeEvidenceId = ""; persistState(); }
+    }
+    if (pendingReportOpen) {
+      pendingReportOpen = false;
+      await openReportView({ scroll: false });
+    }
+    if (pendingScrollTop > 0) {
+      const targetTop = pendingScrollTop;
+      pendingScrollTop = 0;
+      window.scrollTo(0, targetTop);
+    }
   };
   // Poll only after a successful refresh; an error reaches the Host boundary
   // and leaves the next refresh to an explicit user action.
@@ -651,35 +756,77 @@ async function renderWorkspace(host, root, context, signal) {
   };
   jobSelect.addEventListener("change", () => {
     selected = jobSelect.value; rendered = "";
+    activeEvidenceId = ""; reportOpen = false;
+    pendingEvidenceId = ""; pendingReportOpen = false; pendingScrollTop = 0;
     releaseUrl(reportUrl);
     reportView.replaceChildren(); evidenceView.replaceChildren();
+    persistState();
     void refreshAndSchedule();
   }, { signal });
   refreshButton.addEventListener("click", () => void refreshAndSchedule(), { signal });
-  reportButton.addEventListener("click", () => void showReport(host, reportView, selected, signal, reportUrl).catch(showActionFailure(reportView, "读取 JWT 报告失败")), { signal });
+  reportButton.addEventListener("click", () => void openReportView({ scroll: true }), { signal });
   await refreshAndSchedule();
 }
 
-async function renderSettings(host, root, signal) {
+async function renderSettings(host, root, signal, registerSerializer) {
   const current = await host.request("xsec.plugin.config.get", { key: "analysis" });
   if (signal.aborted) return;
   const settings = current?.value || {};
+  const draft = readSettingsDraft(host);
   const form = element("form", undefined, "jwt-settings");
   form.noValidate = true;
   const header = element("header");
   header.append(element("h1", "JWT 分析设置"), element("p", "设置保存在当前账号。RockYou 不随插件提供，请把自备的文本或只含一个文件的 .tar.gz 字典路径填在下方；无效 UTF-8 行会被跳过并计数。运行状态在项目 JWT 分析面板显示。"));
-  const common = checkbox("启用 jwt-common 字典", settings.wordlists?.includes("jwt-common") ?? true);
-  const customPaths = input("自定义字典路径，每行一个", "textarea", (settings.custom_wordlists || []).join("\n"), "本机可读的 UTF-8 文本文件，或只含一个文件的 .tar.gz");
-  const rate = input("主动请求速率（每分钟）", "number", settings.rate_limit ?? 10);
-  const timeout = input("请求超时（秒）", "number", settings.request_timeout_seconds ?? 10);
-  const concurrency = input("最大并发任务", "number", settings.max_concurrent_jobs ?? 2);
-  const requestCount = input("每任务主动请求上限", "number", settings.max_requests_per_job ?? 100);
-  const redirect = selectField("重定向策略", settings.redirect_policy || "disabled", [
+  const initialCommon = settings.wordlists?.includes("jwt-common") ?? true;
+  const initialCustomPaths = (settings.custom_wordlists || []).join("\n");
+  const initialRate = String(settings.rate_limit ?? 10);
+  const initialTimeout = String(settings.request_timeout_seconds ?? 10);
+  const initialConcurrency = String(settings.max_concurrent_jobs ?? 2);
+  const initialRequestCount = String(settings.max_requests_per_job ?? 100);
+  const initialRedirect = settings.redirect_policy || "disabled";
+  const initialTls = settings.tls_verify ?? true;
+  const initialRedaction = settings.evidence_redaction || "standard";
+  const initialPublicKey = settings.public_key || "";
+  const common = checkbox("启用 jwt-common 字典", typeof draft?.common === "boolean" ? draft.common : initialCommon);
+  const customPaths = input("自定义字典路径，每行一个", "textarea", typeof draft?.customPaths === "string" ? draft.customPaths : initialCustomPaths, "本机可读的 UTF-8 文本文件，或只含一个文件的 .tar.gz");
+  const rate = input("主动请求速率（每分钟）", "number", typeof draft?.rate === "string" ? draft.rate : initialRate);
+  const timeout = input("请求超时（秒）", "number", typeof draft?.timeout === "string" ? draft.timeout : initialTimeout);
+  const concurrency = input("最大并发任务", "number", typeof draft?.concurrency === "string" ? draft.concurrency : initialConcurrency);
+  const requestCount = input("每任务主动请求上限", "number", typeof draft?.requestCount === "string" ? draft.requestCount : initialRequestCount);
+  const redirect = selectField("重定向策略", typeof draft?.redirect === "string" ? draft.redirect : initialRedirect, [
     ["disabled", "不跟随（默认）"], ["same-origin", "仅跟随同源，最多 3 次"],
   ]);
-  const tls = checkbox("验证 TLS 证书", settings.tls_verify ?? true);
-  const redaction = selectField("证据脱敏", settings.evidence_redaction || "standard", [["strict", "严格"], ["standard", "标准"], ["none", "关闭"]]);
-  const publicKey = input("RS/HS 混淆测试公钥（PEM，可选）", "textarea", settings.public_key || "");
+  const tls = checkbox("验证 TLS 证书", typeof draft?.tls === "boolean" ? draft.tls : initialTls);
+  const redaction = selectField("证据脱敏", typeof draft?.redaction === "string" ? draft.redaction : initialRedaction, [["strict", "严格"], ["standard", "标准"], ["none", "关闭"]]);
+  const publicKey = input("RS/HS 混淆测试公钥（PEM，可选）", "textarea", typeof draft?.publicKey === "string" ? draft.publicKey : initialPublicKey);
+  const readDraftFields = () => ({
+    common: common.input.checked,
+    customPaths: customPaths.input.value,
+    rate: rate.input.value,
+    timeout: timeout.input.value,
+    concurrency: concurrency.input.value,
+    requestCount: requestCount.input.value,
+    redirect: redirect.input.value,
+    tls: tls.input.checked,
+    redaction: redaction.input.value,
+    publicKey: PRIVATE_KEY_MARKER.test(publicKey.input.value) ? "" : publicKey.input.value,
+  });
+  let savedFields = JSON.stringify({
+    common: initialCommon, customPaths: initialCustomPaths, rate: initialRate, timeout: initialTimeout,
+    concurrency: initialConcurrency, requestCount: initialRequestCount, redirect: initialRedirect,
+    tls: initialTls, redaction: initialRedaction, publicKey: initialPublicKey,
+  });
+  const serialize = () => {
+    const draftFields = readDraftFields();
+    if (JSON.stringify(draftFields) === savedFields) return undefined;
+    return { version: STATE_SCHEMA_VERSION, kind: "settings", draftFields };
+  };
+  const persistDraft = () => {
+    if (signal.aborted) return;
+    const snapshot = serialize();
+    writeHostState(host, snapshot, { dirty: Boolean(snapshot) });
+  };
+  registerSerializer(serialize);
   const group = (title, ...children) => {
     const { section } = card(title);
     section.append(...children);
@@ -704,7 +851,9 @@ async function renderSettings(host, root, signal) {
     group("主动请求", grid(rate, timeout), grid(concurrency, requestCount), redirect.label, tls.label),
     group("证据与密钥", redaction.label, publicKey.label),
     actions);
-  form.addEventListener("input", () => { saved.hidden = true; failure.hidden = true; }, { signal });
+  const onEdit = () => { saved.hidden = true; failure.hidden = true; persistDraft(); };
+  form.addEventListener("input", onEdit, { signal });
+  form.addEventListener("change", onEdit, { signal });
   form.addEventListener("submit", async (event) => {
     event.preventDefault();
     const wordlists = [common.input.checked ? "jwt-common" : null,
@@ -729,6 +878,8 @@ async function renderSettings(host, root, signal) {
     try {
       await host.request("xsec.plugin.config.set", { key: "analysis", value });
       if (signal.aborted) return;
+      savedFields = JSON.stringify(readDraftFields());
+      writeHostState(host, undefined, { dirty: false });
       console.info("settings.saved", { wordlistCount: value.wordlists.length, rateLimit: value.rate_limit });
       saved.hidden = false;
     } catch (error) {
@@ -792,19 +943,22 @@ export async function activate(host) {
   console.debug("frontend.activate", { apiVersion: host.apiVersion });
   let mountedRoot;
   let view;
+  let serializeCurrent = null;
   let disposed = false;
   const render = async (context) => {
     if (disposed) throw new Error("JWT frontend has been disposed");
     if (!mountedRoot) throw new Error("JWT frontend must be mounted before updating context");
     view?.abort();
+    serializeCurrent = null;
     const current = new AbortController();
     view = current;
+    const registerSerializer = (fn) => { if (view === current && !current.signal.aborted) serializeCurrent = fn; };
     const content = element("div");
     mountedRoot.replaceChildren(content);
     if (context?.kind === "settings-page" || context?.settings?.page === "settings") {
-      await renderSettings(host, content, current.signal);
+      await renderSettings(host, content, current.signal, registerSerializer);
     } else {
-      await renderWorkspace(host, content, context, current.signal);
+      await renderWorkspace(host, content, context, current.signal, registerSerializer);
     }
   };
   return {
@@ -819,8 +973,13 @@ export async function activate(host) {
       console.debug("workspace.update", { projectId: context?.project?.projectId });
       await render(context);
     },
+    serializeState() {
+      if (disposed || !serializeCurrent) return undefined;
+      return serializeCurrent();
+    },
     dispose() {
       disposed = true;
+      serializeCurrent = null;
       lifetime.abort();
       view?.abort();
       mountedRoot?.replaceChildren();
