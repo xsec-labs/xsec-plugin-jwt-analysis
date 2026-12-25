@@ -69,7 +69,7 @@ def call_tool(name: str, args: dict[str, Any], meta: dict[str, Any]) -> dict[str
         raise ValueError("unknown JWT analysis tool")
     if name == "jwt_analysis_diagnostics":
         return runtime_diagnostics()
-    identity = host_call("xsec.jwt-analysis.context", {"tool": name}, meta)
+    identity = host_call("host.context.resolve", {"tool": name}, meta)
     project_id = identity.get("projectId")
     if not isinstance(project_id, str) or not project_id:
         raise PermissionError("JWT analysis requires a trusted project context")
@@ -166,12 +166,12 @@ def _normalize_source(args: dict[str, Any], meta: dict[str, Any], identity: dict
             tokens = jwt.extract_tokens(value) or ([value.strip()] if value.strip() else [])
             items.extend({"token": item, "source": "batch"} for item in tokens)
     elif kind == "traffic_ref":
-        flow = host_call("xsec.jwt-analysis.traffic_get", {"tool": "jwt_analysis_create", "flowId": source.get("flow_id")}, meta)
+        flow = host_call("host.net.proxy.traffic.get", {"flowId": source.get("flow_id")}, meta)
         raw = flow["rawRequest"]
         items.extend({"token": token, "request": raw, "scheme": flow["scheme"], "source": "traffic_ref"}
                      for token in jwt.extract_tokens(raw))
     elif kind in ("project_file", "request_file"):
-        file = host_call("xsec.jwt-analysis.project_file_get", {"tool": "jwt_analysis_create", "path": source.get("path")}, meta)
+        file = host_call("host.fs.read", {"path": source.get("path")}, meta)
         content = file["content"]
         items.extend({"token": token, "source": kind} for token in jwt.extract_tokens(content))
         if kind == "request_file":
@@ -202,12 +202,13 @@ def _retry(project_id: str, old_job_id: str, meta: dict[str, Any], tool: str, st
 
 
 def _settings(meta: dict[str, Any], tool: str) -> dict[str, Any]:
-    result = host_call("xsec.jwt-analysis.settings_get", {"tool": tool}, meta)
-    return merge_settings(result.get("settings", {}))
+    result = host_call("host.config.getMany", {"keys": ["analysis"]}, meta)
+    values = result.get("values") if isinstance(result.get("values"), dict) else {}
+    return merge_settings(values.get("analysis") or result.get("settings") or {})
 
 
 def host_call(method: str, params: dict[str, Any], meta: dict[str, Any]) -> dict[str, Any]:
-    endpoint = os.environ.get("XSEC_PLUGIN_HOST_RPC_ENDPOINT", "")
+    endpoint = os.environ.get("XSEC_HOST_RPC_URL") or os.environ.get("XSEC_PLUGIN_HOST_RPC_ENDPOINT", "")
     handle = meta.get(CONTEXT_KEY)
     if not endpoint or not isinstance(handle, str) or not handle:
         raise PermissionError("trusted Desktop Host context is unavailable")

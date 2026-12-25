@@ -9,14 +9,16 @@
     "com.xsec.desktop": {
       "schemaVersion": 3,
       "displayName": "JWT 分析",
+      "displayNameI18n": { "en": "JWT Analysis", "zh-CN": "JWT 分析" },
       "publisher": "XSEC",
       "icon": "bug",
-      "engines": { "xsec": ">=0.1.0", "pluginApi": "^1.5.0" },
-      "entrypoints": { "frontend": "./com.xsec.desktop/frontend/index.js", "native": "builtin:com.xsec.jwt-analysis" },
+      "engines": { "xsec": ">=0.1.0", "pluginApi": "^2.0.0" },
+      "entrypoints": { "frontend": "./com.xsec.desktop/frontend/index.js" },
       "activationEvents": ["onWorkspaceTool:jwt-analysis", "onSettingsPage:settings", "onAgentTool:jwt_analysis_create"],
       "permissions": {
         "workspace.project.read": { "reason": "Bind analysis jobs to the active project" },
         "workspace.session.read": { "reason": "Read traffic references from the active authorized task" },
+        "proxy.traffic.read": { "reason": "Read captured proxy traffic flows referenced by JWT analysis" },
         "filesystem.workspace.read": { "reason": "Read explicitly selected project files and configured dictionaries" },
         "filesystem.workspace.write": { "reason": "Persist analysis workspace files when explicitly exported" },
         "network.request": { "reason": "Send bounded JWT variants to a user-provided authorized baseline target" },
@@ -37,8 +39,8 @@
           "xsec.jwt-analysis.jobs.events": { "capability": "workspace.project.read", "binding": "context", "mcpServer": "jwt-analysis", "mcpTool": "jwt_analysis_events" },
           "xsec.jwt-analysis.evidence.get": { "capability": "workspace.project.read", "binding": "context", "mcpServer": "jwt-analysis", "mcpTool": "jwt_analysis_evidence_get" },
           "xsec.jwt-analysis.report": { "capability": "workspace.project.read", "binding": "context", "mcpServer": "jwt-analysis", "mcpTool": "jwt_analysis_report" },
-          "xsec.plugin.config.get": { "capability": "pluginData.read", "binding": "plugin" },
-          "xsec.plugin.config.set": { "capability": "pluginData.write", "binding": "plugin" }
+          "host.config.get": { "capability": "pluginData.read", "binding": "plugin" },
+          "host.config.set": { "capability": "pluginData.write", "binding": "plugin" }
         }
       },
       "contributes": {

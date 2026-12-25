@@ -769,7 +769,7 @@ async function renderWorkspace(host, root, context, signal, registerSerializer) 
 }
 
 async function renderSettings(host, root, signal, registerSerializer) {
-  const current = await host.request("xsec.plugin.config.get", { key: "analysis" });
+  const current = await host.request("host.config.get", { key: "analysis" });
   if (signal.aborted) return;
   const settings = current?.value || {};
   const draft = readSettingsDraft(host);
@@ -876,7 +876,7 @@ async function renderSettings(host, root, signal, registerSerializer) {
     saved.hidden = true;
     failure.hidden = true;
     try {
-      await host.request("xsec.plugin.config.set", { key: "analysis", value });
+      await host.request("host.config.set", { key: "analysis", value });
       if (signal.aborted) return;
       savedFields = JSON.stringify(readDraftFields());
       writeHostState(host, undefined, { dirty: false });
