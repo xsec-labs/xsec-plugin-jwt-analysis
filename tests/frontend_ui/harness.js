@@ -100,8 +100,8 @@ function fakeHost(overrides = {}) {
     "xsec.jwt-analysis.jobs.events": () => toolResult({ items: EVENTS }),
     "xsec.jwt-analysis.report": () => toolResult({ report: REPORT_MARKDOWN }),
     "xsec.jwt-analysis.evidence.get": (params) => toolResult({ evidence_id: params.evidence_id, request: { method: "POST", path: "/login" }, response: { status: 401 } }),
-    "xsec.plugin.config.get": () => ({ value: structuredClone(SETTINGS) }),
-    "xsec.plugin.config.set": () => ({ ok: true }),
+    "host.config.get": () => ({ value: structuredClone(SETTINGS) }),
+    "host.config.set": () => ({ ok: true }),
     ...overrides,
   };
   const calls = [];
@@ -301,7 +301,7 @@ test("save sends the jwt-common wordlist and confirms", { theme: "light" }, asyn
   const host = fakeHost();
   await mountView(host, SETTINGS_CONTEXT);
   $("button.primary").click();
-  const sent = await waitFor(() => host.calls.find((call) => call.method === "xsec.plugin.config.set"), "config.set call");
+  const sent = await waitFor(() => host.calls.find((call) => call.method === "host.config.set"), "config.set call");
   expect(sent.params.key, "analysis", "config key");
   expect(JSON.stringify(sent.params.value.wordlists), JSON.stringify(["jwt-common"]), "wordlists");
   const saved = await waitFor(() => shownNode(".jwt-saved"), "saved confirmation");
@@ -314,13 +314,13 @@ test("custom wordlist paths are split by line and add the custom list", { theme:
   await mountView(host, SETTINGS_CONTEXT);
   fieldInput("自定义字典路径，每行一个").value = " /data/a.txt \n\n/data/b.tar.gz\n";
   $("button.primary").click();
-  const sent = await waitFor(() => host.calls.find((call) => call.method === "xsec.plugin.config.set"), "config.set call");
+  const sent = await waitFor(() => host.calls.find((call) => call.method === "host.config.set"), "config.set call");
   expect(JSON.stringify(sent.params.value.custom_wordlists), JSON.stringify(["/data/a.txt", "/data/b.tar.gz"]), "custom paths");
   expect(JSON.stringify(sent.params.value.wordlists), JSON.stringify(["jwt-common", "custom"]), "wordlist ids");
 });
 
 test("save failure shows the error inline and keeps the form usable", { theme: "light" }, async () => {
-  const host = fakeHost({ "xsec.plugin.config.set": () => { throw new Error("磁盘已满"); } });
+  const host = fakeHost({ "host.config.set": () => { throw new Error("磁盘已满"); } });
   await mountView(host, SETTINGS_CONTEXT);
   $("button.primary").click();
   const notice = await waitFor(() => shownNode(".jwt-notice"), "failure notice");
@@ -335,7 +335,7 @@ test("out-of-range numbers block the save and explain the allowed range", { them
   const rate = fieldInput("主动请求速率（每分钟）");
   typeInto(rate, "0");
   $("button.primary").click();
-  expect(host.calls.some((call) => call.method === "xsec.plugin.config.set"), false, "no save request");
+  expect(host.calls.some((call) => call.method === "host.config.set"), false, "no save request");
   const note = rate.parentElement.querySelector("small");
   expect(note.hidden, false, "range note shown");
   expect(note.textContent, "请输入 1 到 60 的整数", "range note text");

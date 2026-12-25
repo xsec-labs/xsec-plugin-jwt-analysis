@@ -83,10 +83,10 @@ def _start_host_rpc(analysis_settings: dict[str, Any]) -> tuple[ThreadingHTTPSer
                 return
             req = json.loads(self.rfile.read(int(self.headers.get("Content-Length", "0"))))
             method = req.get("method")
-            if method == "xsec.jwt-analysis.context":
+            if method == "host.context.resolve":
                 res: dict[str, Any] = {"projectId": project_id, "assignmentId": "assign-1", "leaseGeneration": 1, "role": "parent"}
-            elif method == "xsec.jwt-analysis.settings_get":
-                res = {"settings": {k: v for k, v in analysis_settings.items() if k in JWT_SETTING_KEYS}}
+            elif method == "host.config.getMany":
+                res = {"values": {"analysis": {k: v for k, v in analysis_settings.items() if k in JWT_SETTING_KEYS}}}
             else:
                 self._reply({"jsonrpc": "2.0", "id": req.get("id", 1), "error": {"code": -32601, "message": "unknown"}})
                 return
