@@ -1,10 +1,12 @@
 from __future__ import annotations
 
 import json
+import sys
 from pathlib import Path
 
-
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "src"))
+from jwt_analysis_mcp import __version__ as SIDECAR_VERSION
 MAX_FILE_BYTES = 64 * 1024 * 1024
 MAX_PACKAGE_BYTES = 128 * 1024 * 1024
 REQUIRED_LICENSES = ("LICENSE", "third_party/LICENSE.jwt_tool", "third_party/LICENSE.requests",
@@ -20,6 +22,8 @@ def verify() -> None:
         raise ValueError("plugin manifest identity/schema mismatch")
     if (codex_manifest["name"], codex_manifest["version"]) != (manifest["name"], manifest["version"]):
         raise ValueError("Codex plugin manifest identity/version does not match plugin.json")
+    if SIDECAR_VERSION != manifest["version"]:
+        raise ValueError("MCP Sidecar version does not match plugin.json")
     if mcp["mcpServers"]["jwt-analysis"]["command"] != "./bin/jwt-analysis-mcp":
         raise ValueError("MCP Sidecar command does not match the Factory recipe")
     if sbom["specVersion"] != "1.6" or sbom["metadata"]["component"]["bom-ref"] != manifest["name"]:
