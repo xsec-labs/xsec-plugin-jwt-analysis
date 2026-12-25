@@ -62,8 +62,9 @@ def check_mcp_protocol() -> None:
                                  text=True, capture_output=True, cwd=ROOT, env=env, check=True)
     replies = [json.loads(line) for line in process.stdout.splitlines()]
     names = {tool["name"] for tool in replies[1]["result"]["tools"]}
+    manifest_version = json.loads((ROOT / "plugin.json").read_text(encoding="utf-8"))["version"]
     assert replies[0]["result"]["serverInfo"]["name"] == "xsec-jwt-analysis"
-    assert replies[0]["result"]["serverInfo"]["version"] == "1.0.0"
+    assert replies[0]["result"]["serverInfo"]["version"] == manifest_version
     assert {"jwt_analysis_create", "jwt_analysis_evidence_get", "jwt_analysis_delete"} <= names
     assert replies[2]["result"]["isError"] is False
     assert replies[3]["result"]["isError"] is True

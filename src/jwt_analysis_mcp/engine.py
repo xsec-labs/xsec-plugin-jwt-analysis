@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import os
+import sys
 import tarfile
 import time
 from pathlib import Path
@@ -16,6 +17,9 @@ from .store import Store
 
 def run_job(job_id: str, source: dict[str, Any], settings: dict[str, Any], store: Store,
             cancelled: Callable[[], bool]) -> None:
+    if cancelled():
+        store.status(job_id, "cancelled", "cancelled")
+        return
     store.status(job_id, "running", "parse")
     for item in source["items"]:
         if cancelled():
@@ -70,10 +74,21 @@ def _add_static_results(job_id: str, item: dict[str, Any], parsed: dict[str, Any
                 {"reason": reason, "upstream": "jwt_tool " + UPSTREAM_VERSION})
 
 
-def _wordlist_paths(settings: dict[str, Any], plugin_root: Path) -> list[tuple[str, Path]]:
+def _plugin_root() -> Path | None:
+    plugin_root = os.environ.get("PLUGIN_ROOT")
+    if plugin_root:
+        return Path(plugin_root).resolve()
+    if getattr(sys, "frozen", False):
+        return None
+    return Path(__file__).resolve().parents[2]
+
+
+def _wordlist_paths(settings: dict[str, Any], plugin_root: Path | None) -> list[tuple[str, Path]]:
     wordlists = settings.get("wordlists", ["jwt-common", "custom"])
     paths = []
     if "jwt-common" in wordlists:
+        if plugin_root is None:
+            raise RuntimeError("PLUGIN_ROOT was not provided by XSEC Desktop")
         paths.append(("jwt-common", plugin_root / "wordlists" / "jwt-common.txt"))
     if "custom" in wordlists:
         for path in settings.get("custom_wordlists", []):
@@ -93,7 +108,7 @@ def _find_secret(job_id: str, token: str, parsed: dict[str, Any], settings: dict
         return b""
     total_candidates = 0
     total_invalid_utf8 = 0
-    for name, path in _wordlist_paths(settings, Path(os.environ["PLUGIN_ROOT"])):
+    for name, path in _wordlist_paths(settings, _plugin_root()):
         matched = False
         count = 0
         invalid_utf8 = 0
@@ -157,7 +172,7 @@ def _save_key_hit(job_id: str, token: str, parsed: dict[str, Any], name: str,
     secret = candidate.decode("utf-8", errors="replace")
     details = {"matched_wordlist": name, "key_length": len(candidate),
                "key_masked": _mask(secret), "candidates_tested": count,
-               "invalid_utf8_skipped": invalid_utf8}
+               "invalid_utf8_skipped": invalid_utf8, "reason": f"matched wordlist {name}"}
     evidence_id = store.evidence(job_id, "weak-secret", {**details, "secret": secret,
                                  "token": token, "tool_version": UPSTREAM_VERSION})
     _result(store, job_id, parsed, "weak-secret", "secret", None, "vulnerable", details, evidence_id)

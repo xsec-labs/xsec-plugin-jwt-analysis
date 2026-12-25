@@ -8,7 +8,7 @@ import urllib.parse
 import urllib.request
 from typing import Any
 
-from . import engine, jwt
+from . import __version__ as SERVER_VERSION, engine, jwt
 from .reports import report
 from .runner import JobRunner, record_failure
 from .settings import DEFAULTS, merge as merge_settings
@@ -44,7 +44,7 @@ def _handle(request: dict[str, Any]) -> dict[str, Any] | None:
     if method == "initialize":
         version = request.get("params", {}).get("protocolVersion", PROTOCOL_VERSION)
         return _rpc_result(request_id, {"protocolVersion": version, "capabilities": {"tools": {"listChanged": False}},
-                                         "serverInfo": {"name": SERVER_NAME, "version": "1.0.0"}})
+                                         "serverInfo": {"name": SERVER_NAME, "version": SERVER_VERSION}})
     if method == "ping":
         return _rpc_result(request_id, {})
     if method == "tools/list":
@@ -81,12 +81,12 @@ def call_tool(name: str, args: dict[str, Any], meta: dict[str, Any]) -> dict[str
     if name == "jwt_analysis_get":
         return store.job(project_id, _required_string(args, "job_id"))
     if name == "jwt_analysis_events":
-        return store.events(project_id, _required_string(args, "job_id"), _limit(args.get("cursor"), 0), 200)
+        return store.events(project_id, _required_string(args, "job_id"), _cursor(args.get("cursor")), 200)
     if name == "jwt_analysis_cancel":
         job_id = _required_string(args, "job_id")
-        RUNNER.cancel_pending(job_id)
         if not store.cancel(project_id, job_id):
             raise ValueError("job is not queued or running in this project")
+        RUNNER.cancel_pending(job_id)
         return {"job_id": job_id, "status": "cancellation_requested"}
     if name == "jwt_analysis_retry":
         return _retry(project_id, _required_string(args, "job_id"), meta, name, store)
@@ -195,9 +195,9 @@ def _retry(project_id: str, old_job_id: str, meta: dict[str, Any], tool: str, st
     source["retry_of"] = old_job_id
     settings = _settings(meta, tool)
     new_id = store.create_job(project_id, profile, source)
+    store.event(new_id, "retry", "queued", "Explicit retry of failed job " + old_job_id)
     action = lambda: engine.run_job(new_id, source, settings, store, lambda: store.cancelled(new_id))
     RUNNER.submit(new_id, action, _bounded(settings.get("max_concurrent_jobs", 2), 1, 8, "max_concurrent_jobs"))
-    store.event(new_id, "retry", "queued", "Explicit retry of failed job " + old_job_id)
     return {"job_id": new_id, "retry_of": old_job_id, "status": "queued"}
 
 
@@ -268,10 +268,16 @@ def _bounded(value: Any, minimum: int, maximum: int, label: str) -> int:
     return value
 
 
-def _limit(value: Any, default: int) -> int:
+def _cursor(value: Any) -> int:
     if value is None:
-        return default
-    return _bounded(value, 0 if default == 0 else 1, MAX_LIST_LIMIT, "limit")
+        return 0
+    if not isinstance(value, int) or isinstance(value, bool) or value < 0:
+        raise ValueError("cursor must be a non-negative integer")
+    return value
+
+
+def _limit(value: Any, default: int) -> int:
+    return default if value is None else _bounded(value, 1, MAX_LIST_LIMIT, "limit")
 
 
 def _rpc_result(request_id: Any, result: dict[str, Any]) -> dict[str, Any]:

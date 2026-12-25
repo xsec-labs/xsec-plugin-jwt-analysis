@@ -13,11 +13,17 @@ from typing import Any
 UPSTREAM_VERSION = "2.3.0"
 
 
-@cache
-def module() -> Any:
+def _jwt_tool_dir() -> Path:
+    if getattr(sys, "frozen", False):
+        return Path(sys._MEIPASS) / "jwt_tool"
     plugin_root = os.environ.get("PLUGIN_ROOT")
     root = Path(plugin_root).resolve() if plugin_root else Path(__file__).resolve().parents[2]
-    source = Path(sys._MEIPASS) / "jwt_tool" / "jwt_tool.py" if getattr(sys, "frozen", False) else root / "jwt_tool" / "jwt_tool.py"
+    return root / "jwt_tool"
+
+
+@cache
+def module() -> Any:
+    source = _jwt_tool_dir() / "jwt_tool.py"
     spec = importlib.util.spec_from_file_location("xsec_jwt_tool", source)
     if spec is None or spec.loader is None:
         raise RuntimeError("bundled jwt_tool 2.3.0 source is unavailable")
@@ -37,9 +43,7 @@ def verify_key(candidate: bytes, parsed: dict[str, Any]) -> bool:
 
 
 def common_claims() -> tuple[str, ...]:
-    plugin_root = os.environ.get("PLUGIN_ROOT")
-    root = Path(plugin_root).resolve() if plugin_root else Path(__file__).resolve().parents[2]
-    path = root / "jwt_tool" / "common-payloads.txt"
+    path = _jwt_tool_dir() / "common-payloads.txt"
     with path.open(encoding="utf-8") as source:
         return tuple(line.strip() for line in source if line.strip())
 
