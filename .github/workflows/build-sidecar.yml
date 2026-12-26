@@ -19,9 +19,6 @@ jobs:
           - target: macos-arm64
             runner: macos-15
             executable: jwt-analysis-mcp
-          - target: macos-x86_64
-            runner: macos-15-intel
-            executable: jwt-analysis-mcp
           - target: linux-x86_64
             runner: ubuntu-24.04
             executable: jwt-analysis-mcp
