@@ -14,7 +14,7 @@ Candidate status requires a response difference. A result becomes `vulnerable` o
 
 ## MCP tools
 
-The stdio server exposes `jwt_analysis_create`, `jwt_analysis_list`, `jwt_analysis_get`, `jwt_analysis_events`, `jwt_analysis_cancel`, `jwt_analysis_retry`, `jwt_analysis_evidence_get`, `jwt_analysis_report`, `jwt_analysis_delete`, and `jwt_analysis_diagnostics`. Create and retry are explicit operations; failed jobs never retry automatically. Evidence is redacted by default. Deletion is permanent and explicit.
+The stdio server exposes `jwt_analysis_create`, `jwt_analysis_list`, `jwt_analysis_get`, `jwt_analysis_events`, `jwt_analysis_cancel`, `jwt_analysis_retry`, `jwt_analysis_evidence`, `jwt_analysis_report`, `jwt_analysis_delete`, and `jwt_analysis_diagnostics`. Create and retry are explicit operations; failed jobs never retry automatically. Evidence is redacted by default. Deletion is permanent and explicit.
 
 ## Build and verify
 

@@ -9,6 +9,7 @@ from typing import Any
 
 TOKEN_RE = re.compile(r"(?<![A-Za-z0-9_-])[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]*\.[A-Za-z0-9_-]*")
 MAX_TOKEN_BYTES = 64 * 1024
+JWT_SEGMENT_COUNT = 3
 
 
 def _decode_segment(segment: str, label: str) -> bytes:
@@ -19,16 +20,29 @@ def _decode_segment(segment: str, label: str) -> bytes:
         raise ValueError(f"JWT {label} is not valid base64url") from error
 
 
+def _parse_json_segment(segment: str, label: str) -> dict[str, Any]:
+    raw = _decode_segment(segment, label)
+    try:
+        text = raw.decode("utf-8")
+    except UnicodeDecodeError as error:
+        raise ValueError(f"JWT {label} is not valid UTF-8 JSON") from error
+    try:
+        value = json.loads(text)
+    except json.JSONDecodeError as error:
+        raise ValueError(f"JWT {label} is not valid JSON") from error
+    if not isinstance(value, dict):
+        raise ValueError(f"JWT {label} must be a JSON object")
+    return value
+
+
 def parse(token: str) -> dict[str, Any]:
     if len(token.encode("utf-8")) > MAX_TOKEN_BYTES:
         raise ValueError("JWT exceeds the 64 KiB analysis limit")
     parts = token.split(".")
-    if len(parts) != 3:
+    if len(parts) != JWT_SEGMENT_COUNT:
         raise ValueError("JWT must contain exactly three segments")
-    header = json.loads(_decode_segment(parts[0], "header"))
-    payload = json.loads(_decode_segment(parts[1], "payload")) if parts[1] else {}
-    if not isinstance(header, dict) or not isinstance(payload, dict):
-        raise ValueError("JWT header and payload must be JSON objects")
+    header = _parse_json_segment(parts[0], "header")
+    payload = _parse_json_segment(parts[1], "payload") if parts[1] else {}
     return {
         "header": header,
         "payload": payload,

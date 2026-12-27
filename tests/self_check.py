@@ -65,7 +65,8 @@ def check_mcp_protocol() -> None:
     manifest_version = json.loads((ROOT / "plugin.json").read_text(encoding="utf-8"))["version"]
     assert replies[0]["result"]["serverInfo"]["name"] == "xsec-jwt-analysis"
     assert replies[0]["result"]["serverInfo"]["version"] == manifest_version
-    assert {"jwt_analysis_create", "jwt_analysis_evidence_get", "jwt_analysis_delete"} <= names
+    assert {"jwt_analysis_create", "jwt_analysis_evidence", "jwt_analysis_delete"} <= names
+    assert "jwt_analysis_evidence_get" not in names
     assert replies[2]["result"]["isError"] is False
     assert replies[3]["result"]["isError"] is True
 
@@ -103,6 +104,7 @@ def check_database_and_secret_adapter(temp: Path) -> None:
             lambda: store.cancelled(malformed))
     invalid = store.job("project-a", malformed)
     assert invalid["status"] == "error" and invalid["tests"][0]["status"] == "error"
+    assert isinstance(invalid["error"], str) and "three segments" in invalid["error"]
     interrupted = store.create_job("project-a", "passive", source)
     store.recover_interrupted()
     assert store.job("project-a", interrupted)["status"] == "error"
@@ -233,6 +235,9 @@ def check_tls_verification_default() -> None:
         raise AssertionError(f"tls_verify = False must disable certificate checks: {disabled}")
 
 
+from check_semantics import run_checks as check_semantics_and_contracts
+
+
 def main() -> None:
     with tempfile.TemporaryDirectory(prefix="xsec-jwt-check-") as directory:
         temp = Path(directory)
@@ -241,7 +246,8 @@ def main() -> None:
         check_tls_verification_default()
         check_database_and_secret_adapter(temp)
         check_loopback_http(temp)
-    print("JWT Sidecar checks passed: MCP stdio, SQLite isolation, jwt_tool secret check, TLS default, loopback HTTP")
+        check_semantics_and_contracts(temp)
+    print("JWT Sidecar checks passed: MCP stdio, SQLite isolation, jwt_tool secret check, TLS default, loopback HTTP, semantics")
 
 
 if __name__ == "__main__":

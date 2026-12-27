@@ -3,12 +3,17 @@
   "$id": "https://xsec.local/schemas/jwt-analysis-result.schema.json",
   "title": "XSEC JWT Analysis Job",
   "type": "object",
-  "required": ["job_id", "project_id", "status", "profile", "tokens", "tests", "wordlist_runs"],
+  "required": ["job_id", "project_id", "status", "profile", "summary", "tokens", "tests", "wordlist_runs"],
   "properties": {
     "job_id": { "type": "string" },
     "project_id": { "type": "string" },
     "status": { "enum": ["queued", "running", "completed", "error", "cancelled"] },
     "profile": { "enum": ["full", "passive"] },
+    "error": { "type": ["string", "null"] },
+    "summary": {
+      "type": "object",
+      "additionalProperties": { "type": "integer", "minimum": 0 }
+    },
     "tokens": {
       "type": "array",
       "items": {
@@ -33,10 +38,16 @@
           "test_id": { "type": "string" },
           "category": { "enum": ["static", "claims", "secret", "nday", "active"] },
           "cve": { "type": ["string", "null"] },
-          "status": { "enum": ["vulnerable", "candidate", "not_vulnerable", "not_applicable", "not_run", "blocked", "error"] },
+          "status": { "enum": ["vulnerable", "candidate", "not_vulnerable", "info", "not_applicable", "not_run", "blocked", "error"] },
           "severity": { "enum": ["critical", "high", "medium", "low", "informational"] },
           "confidence": { "enum": ["confirmed", "high", "medium", "low"] },
-          "details": { "type": "object" },
+          "details": {
+            "type": "object",
+            "properties": {
+              "reason_code": { "type": "string" },
+              "reason": { "type": "string" }
+            }
+          },
           "evidence_id": { "type": ["string", "null"] }
         }
       }

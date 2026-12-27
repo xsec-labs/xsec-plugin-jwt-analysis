@@ -30,7 +30,7 @@ SYNTHETIC_SECRET = b"test-secret"
 EXPECTED_TOOLS = {
     "jwt_analysis_diagnostics", "jwt_analysis_create", "jwt_analysis_list",
     "jwt_analysis_get", "jwt_analysis_events", "jwt_analysis_cancel",
-    "jwt_analysis_retry", "jwt_analysis_evidence_get", "jwt_analysis_report",
+    "jwt_analysis_retry", "jwt_analysis_evidence", "jwt_analysis_report",
     "jwt_analysis_delete",
 }
 JWT_SETTING_KEYS = {
@@ -224,8 +224,8 @@ class TestJwtAnalysisMcpE2E(unittest.TestCase):
         events = client.call_tool("jwt_analysis_events", {"job_id": job_id, "cursor": 0})["structuredContent"]
         self.assertGreaterEqual(len(events["items"]), 3)
         self.assertFalse(client.call_tool("jwt_analysis_events", {"job_id": job_id, "cursor": 250})["isError"])
-        ev_red = client.call_tool("jwt_analysis_evidence_get", {"evidence_id": weak["evidence_id"], "include_sensitive": False})
-        ev_rev = client.call_tool("jwt_analysis_evidence_get", {"evidence_id": weak["evidence_id"], "include_sensitive": True})
+        ev_red = client.call_tool("jwt_analysis_evidence", {"evidence_id": weak["evidence_id"], "include_sensitive": False})
+        ev_rev = client.call_tool("jwt_analysis_evidence", {"evidence_id": weak["evidence_id"], "include_sensitive": True})
         self.assertEqual(ev_red["structuredContent"]["evidence"]["secret"], "[REDACTED]")
         self.assertEqual(ev_rev["structuredContent"]["evidence"]["secret"], "test-secret")
         rep = client.call_tool("jwt_analysis_report", {"job_id": job_id, "format": "markdown"})

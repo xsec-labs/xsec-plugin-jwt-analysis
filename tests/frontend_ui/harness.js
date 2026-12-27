@@ -601,6 +601,30 @@ test("workspace recycle falls back cleanly when restored job or evidence no long
   expect(cardByTitle("脱敏证据"), null, "missing evidence not opened");
 });
 
+test("info static results stay out of candidates and job error is shown in summary", { theme: "light" }, async () => {
+  const infoTests = [
+    ...structuredClone(TESTS),
+    { test_id: "timestamps", token_fingerprint: "tok-hs", status: "info", severity: "informational", cve: null,
+      confidence: "low", details: { claims: { exp: 4102444800 } } },
+  ];
+  await mountView(fakeHost({
+    "xsec.jwt-analysis.jobs.get": () => toolResult(job({
+      status: "error",
+      error: "JWT header is not valid UTF-8 JSON",
+      summary: { vulnerable: 1, candidate: 1, not_vulnerable: 1, info: 1, not_run: 1 },
+      tests: infoTests,
+    })),
+  }), WORKSPACE_CONTEXT);
+  const summary = cardByTitle("任务概览");
+  expect($(".jwt-notice", summary)?.textContent, "JWT header is not valid UTF-8 JSON", "top-level job error notice");
+  const candidates = cardByTitle("候选发现");
+  const candidateIds = $$(".jwt-row-main b", candidates).map((node) => node.textContent);
+  expect(candidateIds.includes("timestamps"), false, "info result excluded from candidates");
+  pick($('select[aria-label="状态"]'), "info");
+  const matrixRows = $$("table.jwt-tests tbody tr", cardByTitle("安全测试矩阵")).map((row) => row.firstElementChild.textContent);
+  expect(JSON.stringify(matrixRows), JSON.stringify(["timestamps"]), "info status filter shows timestamps");
+});
+
 async function runCase(name) {
   const entry = CASES.find((candidate) => candidate.name === name);
   if (!entry) return { name, ok: false, error: "unknown case" };

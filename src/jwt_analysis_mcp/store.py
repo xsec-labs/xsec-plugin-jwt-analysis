@@ -5,9 +5,10 @@ from contextlib import contextmanager
 import json
 import sqlite3
 import uuid
-import re
 from pathlib import Path
 from typing import Any
+
+from .redaction import redact as _redact
 
 
 SCHEMA = """
@@ -174,7 +175,8 @@ class Store:
         for row in rows:
             self.event(row["job_id"], "error", "error", "Sidecar stopped before completion; explicit retry is required")
 
-    def job(self, project_id: str, job_id: str) -> dict[str, Any]:
+    def job(self, project_id: str, job_id: str,
+            statuses: set[str] | None = None) -> dict[str, Any]:
         with self.connection() as db:
             row = db.execute("SELECT * FROM jobs WHERE job_id=? AND project_id=?", (job_id, project_id)).fetchone()
             if row is None:
@@ -182,7 +184,8 @@ class Store:
             tokens = db.execute("SELECT * FROM jwt_tokens WHERE job_id=?", (job_id,)).fetchall()
             results = db.execute("SELECT * FROM test_results WHERE job_id=? ORDER BY id", (job_id,)).fetchall()
             wordlists = db.execute("SELECT * FROM wordlist_runs WHERE job_id=? ORDER BY id", (job_id,)).fetchall()
-        return _job_view(row, tokens, results, wordlists)
+            error_message = _job_error(db, row)
+        return _job_view(row, tokens, results, wordlists, error_message, statuses)
 
     def source(self, project_id: str, job_id: str) -> tuple[str, dict[str, Any]]:
         with self.connection() as db:
@@ -242,17 +245,38 @@ class Store:
         return {"evidence_id": evidence_id, "job_id": row["job_id"], "test_id": row["test_id"], "evidence": evidence}
 
 
+def _job_error(db: sqlite3.Connection, row: sqlite3.Row) -> str | None:
+    if row["status"] != "error":
+        return None
+    event = db.execute(
+        "SELECT message FROM events WHERE job_id=? AND status='error' ORDER BY sequence DESC LIMIT 1",
+        (row["job_id"],),
+    ).fetchone()
+    return event["message"] if event is not None else "analysis job failed"
+
+
+def _status_summary(results: list[sqlite3.Row]) -> dict[str, int]:
+    counts: dict[str, int] = {}
+    for item in results:
+        counts[item["status"]] = counts.get(item["status"], 0) + 1
+    return counts
+
+
 def _job_view(row: sqlite3.Row, tokens: list[sqlite3.Row], results: list[sqlite3.Row],
-              wordlists: list[sqlite3.Row]) -> dict[str, Any]:
+              wordlists: list[sqlite3.Row], error_message: str | None = None,
+              statuses: set[str] | None = None) -> dict[str, Any]:
+    summary = _status_summary(results)
+    filtered = results if statuses is None else [item for item in results if item["status"] in statuses]
     tests = [{"token_fingerprint": item["token_fingerprint"], "test_id": item["test_id"], "category": item["category"], "cve": item["cve"],
               "status": item["status"], "severity": item["severity"], "confidence": item["confidence"],
-              "details": json.loads(item["details_json"]), "evidence_id": item["evidence_id"]} for item in results]
+              "details": json.loads(item["details_json"]), "evidence_id": item["evidence_id"]} for item in filtered]
     token_views = [{"token_fingerprint": item["token_fingerprint"], "header": json.loads(item["header_json"]),
                     "payload": json.loads(item["payload_json"]), "signature": _signature(item["token"]),
                     "algorithm": item["algorithm"], "key_id": item["key_id"]} for item in tokens]
     return {"job_id": row["job_id"], "project_id": row["project_id"], "status": row["status"],
             "profile": row["profile"], "created_at": row["created_at"], "started_at": row["started_at"],
-            "finished_at": row["finished_at"], "tokens": token_views, "tests": tests,
+            "finished_at": row["finished_at"], "error": error_message, "summary": summary,
+            "tokens": token_views, "tests": tests,
             "wordlist_runs": [{key: item[key] for key in ("token_fingerprint", "wordlist_id", "candidates", "matched", "invalid_utf8")}
                               for item in wordlists]}
 
@@ -260,36 +284,6 @@ def _job_view(row: sqlite3.Row, tokens: list[sqlite3.Row], results: list[sqlite3
 def _signature(token: str) -> str:
     parts = token.split(".")
     return parts[2] if len(parts) == 3 else ""
-
-
-def _redact(value: Any, mode: str) -> Any:
-    if isinstance(value, dict):
-        sensitive = {"token", "variant_token", "secret", "authorization", "proxy-authorization",
-                     "cookie", "set-cookie", "password", "client_secret"}
-        if mode == "strict":
-            sensitive |= {"body", "request"}
-        return {key: ("[REDACTED]" if _sensitive_key(key.lower(), sensitive) else _redact(item, mode))
-                for key, item in value.items()}
-    if isinstance(value, list):
-        if len(value) == 2 and isinstance(value[0], str) and value[0].lower() in (
-            "authorization", "proxy-authorization", "cookie", "set-cookie"
-        ):
-            return [value[0], "[REDACTED]"]
-        return [_redact(item, mode) for item in value]
-    if isinstance(value, str):
-        value = re.sub(r"(?im)^(authorization|proxy-authorization|cookie|set-cookie)\s*:[^\r\n]*",
-                       r"\1: [REDACTED]", value)
-        value = re.sub(r"(?i)(access_token|refresh_token|id_token|client_secret|password)=([^&\s;]+)",
-                       r"\1=[REDACTED]", value)
-        value = re.sub(r'(?i)("(?:access_token|refresh_token|id_token|client_secret|password)"\s*:\s*")[^\"]*',
-                       r"\1[REDACTED]", value)
-        return re.sub(r"(?<![A-Za-z0-9_-])[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]*\.[A-Za-z0-9_-]*",
-                      "[JWT REDACTED]", value)
-    return value
-
-
-def _sensitive_key(key: str, exact: set[str]) -> bool:
-    return key in exact or (key.endswith("_token") and "fingerprint" not in key)
 
 
 def _json(value: Any) -> str:
