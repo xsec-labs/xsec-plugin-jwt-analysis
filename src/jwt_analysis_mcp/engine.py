@@ -11,7 +11,7 @@ from typing import Any, Callable, Iterator
 from . import jwt
 from .jwt_tool_adapter import UPSTREAM_VERSION, verify_key
 from .probe import run_active
-from .results import nday_catalog, result as _result
+from .results import evaluate_precondition, nday_catalog, result as _result
 from .store import Store
 
 
@@ -41,6 +41,11 @@ def run_job(job_id: str, source: dict[str, Any], settings: dict[str, Any], store
         if cancelled():
             store.status(job_id, "cancelled", "cancelled")
             return
+        _add_catalog_results(job_id, parsed, store, {
+            "profile": source["profile"],
+            "secret_verified": secret is not None,
+            "has_public_key": bool(settings.get("public_key")),
+        })
         if source["profile"] == "full":
             run_active(job_id, item, parsed, secret, settings, source, store, cancelled)
             if cancelled():
@@ -53,7 +58,8 @@ def _add_static_results(job_id: str, item: dict[str, Any], parsed: dict[str, Any
     payload = parsed["payload"]
     now = int(time.time())
     time_claims = {key: payload.get(key) for key in ("iat", "nbf", "exp", "jti") if key in payload}
-    time_status = "candidate" if any(key in payload for key in ("iat", "nbf", "exp")) else "not_applicable"
+    has_time_claims = any(key in payload for key in ("iat", "nbf", "exp"))
+    time_status = "info" if has_time_claims else "not_applicable"
     issued = payload.get("iat")
     expiry = payload.get("exp")
     not_before = payload.get("nbf")
@@ -66,12 +72,23 @@ def _add_static_results(job_id: str, item: dict[str, Any], parsed: dict[str, Any
                "exp_drift_seconds": expiry - now if numeric(expiry) else None,
                "nbf_drift_seconds": not_before - now if numeric(not_before) else None,
                "source": item.get("source", "token")}
-    _result(store, job_id, parsed, "structure", "static", None, "not_vulnerable", details)
-    _result(store, job_id, parsed, "timestamps", "claims", None, time_status, details)
-    for test_id, cve, applicable, reason in nday_catalog(parsed["header"]):
-        status = "not_run" if applicable else "not_applicable"
-        _result(store, job_id, parsed, test_id, "nday", cve, status,
-                {"reason": reason, "upstream": "jwt_tool " + UPSTREAM_VERSION})
+    _result(store, job_id, parsed, "structure", "static", None, "info", details)
+    time_details = details if has_time_claims else {
+        **details, "reason_code": "missing_time_claims",
+        "reason": "token payload contains no iat, nbf, or exp claims",
+    }
+    _result(store, job_id, parsed, "timestamps", "claims", None, time_status, time_details)
+
+
+def _add_catalog_results(job_id: str, parsed: dict[str, Any], store: Store,
+                         context: dict[str, Any]) -> None:
+    for entry in nday_catalog(parsed["header"]):
+        test_id, cve, _, _ = entry
+        status, reason_code, reason = evaluate_precondition(entry, context)
+        _result(store, job_id, parsed, test_id, "nday", cve, status, {
+            "reason_code": reason_code, "reason": reason,
+            "upstream": "jwt_tool " + UPSTREAM_VERSION,
+        })
 
 
 def _plugin_root() -> Path | None:
@@ -99,8 +116,10 @@ def _wordlist_paths(settings: dict[str, Any], plugin_root: Path | None) -> list[
 def _find_secret(job_id: str, token: str, parsed: dict[str, Any], settings: dict[str, Any],
                  store: Store, cancelled: Callable[[], bool]) -> bytes | None:
     if parsed["header"].get("alg") not in ("HS256", "HS384", "HS512"):
-        _result(store, job_id, parsed, "weak-secret", "secret", None, "not_applicable",
-                {"reason": "jwt_tool supports dictionary verification for HS256, HS384 and HS512"})
+        _result(store, job_id, parsed, "weak-secret", "secret", None, "not_applicable", {
+            "reason_code": "algorithm_mismatch",
+            "reason": "jwt_tool supports dictionary verification for HS256, HS384 and HS512",
+        })
         return None
     if verify_key(b"", parsed):
         _save_key_hit(job_id, token, parsed, "empty-key", b"", 1, 0, store)

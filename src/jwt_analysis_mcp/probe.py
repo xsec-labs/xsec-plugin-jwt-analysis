@@ -11,16 +11,21 @@ from typing import Any, Callable
 from . import jwt
 from .http_request import RawHttp, RequestLimiter
 from .jwt_tool_adapter import common_claims, safe_exploits
-from .results import UPSTREAM_VERSION, nday_catalog, result
+from .results import UPSTREAM_VERSION, evaluate_precondition, nday_catalog, result
 from .store import Store
 
 
 def run_active(job_id: str, item: dict[str, Any], parsed: dict[str, Any], secret: bytes | None,
                settings: dict[str, Any], source: dict[str, Any], store: Store,
                cancelled: Callable[[], bool]) -> None:
+    context = {
+        "profile": "full",
+        "secret_verified": secret is not None,
+        "has_public_key": bool(settings.get("public_key")),
+    }
     raw = item.get("request") or source.get("request")
     if not raw:
-        _add_not_run(job_id, parsed, store, "no explicit HTTP baseline request was supplied")
+        _add_not_run(job_id, parsed, store, context)
         return
     scheme = item.get("scheme") or source.get("scheme")
     request = jwt.replace_token(raw, item["token"], item["token"])
@@ -34,13 +39,13 @@ def run_active(job_id: str, item: dict[str, Any], parsed: dict[str, Any], secret
         evidence_id = store.evidence(job_id, "baseline", {"request": request, "error_type": type(error).__name__})
         result(store, job_id, parsed, "baseline", "active", None, "error",
                {"reason": type(error).__name__}, evidence_id)
-        _add_blocked(job_id, parsed, store, type(error).__name__)
+        _add_blocked(job_id, parsed, store, type(error).__name__, context)
         return
     base_evidence = _save_evidence(job_id, "baseline", item["token"], request, baseline, store)
     if baseline["status"] >= 400:
         result(store, job_id, parsed, "baseline", "active", None, "error",
                {"status": baseline["status"], "body_sha256": baseline["body_sha256"]}, base_evidence)
-        _add_blocked(job_id, parsed, store, "baseline returned an error status")
+        _add_blocked(job_id, parsed, store, "baseline returned an error status", context)
         return
     result(store, job_id, parsed, "baseline", "active", None, "not_vulnerable",
            {"status": baseline["status"], "body_sha256": baseline["body_sha256"]}, base_evidence)
@@ -49,8 +54,10 @@ def run_active(job_id: str, item: dict[str, Any], parsed: dict[str, Any], secret
         if cancelled():
             return
         if runner.limiter.exhausted:
-            result(store, job_id, parsed, test_id, "active", cve, "not_run",
-                   {"reason": "per-job active request limit reached"})
+            result(store, job_id, parsed, test_id, "active", cve, "not_run", {
+                "reason_code": "request_limit_reached",
+                "reason": "per-job active request limit reached",
+            })
             continue
         _test_variant(job_id, item, parsed, request, scheme, token, test_id, cve, reason,
                       baseline, canary, runner, store)
@@ -154,17 +161,33 @@ def _classify_response(baseline: dict[str, Any], response: dict[str, Any], canar
     return "candidate" if response["status"] < 400 and changed else "not_vulnerable"
 
 
-def _add_not_run(job_id: str, parsed: dict[str, Any], store: Store, reason: str) -> None:
-    result(store, job_id, parsed, "baseline", "active", None, "not_run", {"reason": reason})
-    for test_id, cve, applicable, _ in nday_catalog(parsed["header"]):
-        result(store, job_id, parsed, test_id, "active", cve,
-               "not_run" if applicable else "not_applicable", {"reason": reason})
+def _add_not_run(job_id: str, parsed: dict[str, Any], store: Store,
+                 context: dict[str, Any]) -> None:
+    result(store, job_id, parsed, "baseline", "active", None, "not_run", {
+        "reason_code": "missing_http_baseline",
+        "reason": "no explicit HTTP baseline request was supplied",
+    })
+    for entry in nday_catalog(parsed["header"]):
+        test_id, cve, _, _ = entry
+        status, reason_code, reason = evaluate_precondition(entry, context)
+        result(store, job_id, parsed, test_id, "active", cve, status, {
+            "reason_code": reason_code, "reason": reason,
+        })
 
 
-def _add_blocked(job_id: str, parsed: dict[str, Any], store: Store, reason: str) -> None:
-    for test_id, cve, applicable, _ in nday_catalog(parsed["header"]):
-        result(store, job_id, parsed, test_id, "active", cve,
-               "blocked" if applicable else "not_applicable", {"reason": reason})
+def _add_blocked(job_id: str, parsed: dict[str, Any], store: Store, reason: str,
+                 context: dict[str, Any]) -> None:
+    for entry in nday_catalog(parsed["header"]):
+        test_id, cve, _, _ = entry
+        status, reason_code, pre_reason = evaluate_precondition(entry, context)
+        if reason_code != "missing_http_baseline":
+            result(store, job_id, parsed, test_id, "active", cve, status, {
+                "reason_code": reason_code, "reason": pre_reason,
+            })
+            continue
+        result(store, job_id, parsed, test_id, "active", cve, "blocked", {
+            "reason_code": "baseline_failed", "reason": reason,
+        })
 
 
 def _save_evidence(job_id: str, test_id: str, token: str, request: str,

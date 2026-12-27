@@ -5,6 +5,7 @@ const TEST_STATUS = {
   vulnerable: { label: "确认风险", tone: "danger" },
   candidate: { label: "候选", tone: "warning" },
   not_vulnerable: { label: "未发现", tone: "success" },
+  info: { label: "信息", tone: "info" },
   not_applicable: { label: "不适用", tone: "neutral" },
   not_run: { label: "未运行", tone: "neutral" },
   blocked: { label: "已阻断", tone: "warning" },
@@ -25,7 +26,7 @@ const SEVERITY = {
   informational: { label: "信息", tone: "neutral" },
 };
 const SEVERITY_ORDER = ["critical", "high", "medium", "low", "informational"];
-const SUMMARY_STATUSES = ["vulnerable", "candidate", "not_vulnerable", "not_run", "blocked", "error"];
+const SUMMARY_STATUSES = ["vulnerable", "candidate", "not_vulnerable", "info", "not_run", "blocked", "error"];
 const PROFILE = { full: "完整测试", passive: "被动分析" };
 const CONFIDENCE = { confirmed: "已确认", high: "高", medium: "中", low: "低" };
 const POLL_INTERVAL_MS = 2500;
@@ -372,7 +373,7 @@ function renderSummary(root, job) {
   const tests = job.tests || [];
   const { section, actions } = card("任务概览", `创建于 ${formatTime(job.created_at)} · ${PROFILE[job.profile] || job.profile}`);
   actions.append(statusBadge(JOB_STATUS, job.status));
-  const counts = statusCounts(tests);
+  const counts = job.summary && typeof job.summary === "object" ? job.summary : statusCounts(tests);
   const metrics = element("div", undefined, "jwt-metrics");
   for (const key of SUMMARY_STATUSES) {
     const count = counts[key] || 0;
@@ -387,6 +388,9 @@ function renderSummary(root, job) {
     const item = element("span");
     item.append(severityBadge(level), element("b", String(count), count ? "" : "zero"));
     severity.append(item);
+  }
+  if (job.status === "error" && job.error) {
+    section.append(element("div", job.error, "jwt-notice"));
   }
   section.append(metrics, severity);
   root.append(section);

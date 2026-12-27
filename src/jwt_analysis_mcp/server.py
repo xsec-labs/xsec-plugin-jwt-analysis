@@ -8,7 +8,7 @@ import urllib.parse
 import urllib.request
 from typing import Any
 
-from . import __version__ as SERVER_VERSION, engine, jwt
+from . import __version__ as SERVER_VERSION, engine, inputs, jwt
 from .reports import report
 from .runner import JobRunner, record_failure
 from .settings import DEFAULTS, merge as merge_settings
@@ -20,8 +20,12 @@ from .jwt_tool_adapter import diagnostics as runtime_diagnostics, module as upst
 SERVER_NAME = "xsec-jwt-analysis"
 PROTOCOL_VERSION = "2025-03-26"
 CONTEXT_KEY = "com.xsec.desktop/contextHandle"
-MAX_BATCH_ITEMS = 100
 MAX_RPC_LINE_BYTES = 4 * 1024 * 1024
+MAX_CANARY_BYTES = 2048
+MIN_RATE_LIMIT = 1
+MAX_RATE_LIMIT = 60
+MIN_CONCURRENCY = 1
+MAX_CONCURRENCY = 8
 def main() -> None:
     _store().recover_interrupted()
     upstream_module()
@@ -79,7 +83,8 @@ def call_tool(name: str, args: dict[str, Any], meta: dict[str, Any]) -> dict[str
     if name == "jwt_analysis_list":
         return {"items": store.list_jobs(project_id, _limit(args.get("limit"), 50))}
     if name == "jwt_analysis_get":
-        return store.job(project_id, _required_string(args, "job_id"))
+        statuses = inputs.parse_statuses(args.get("statuses"))
+        return store.job(project_id, _required_string(args, "job_id"), statuses)
     if name == "jwt_analysis_events":
         return store.events(project_id, _required_string(args, "job_id"), _cursor(args.get("cursor")), 200)
     if name == "jwt_analysis_cancel":
@@ -90,7 +95,7 @@ def call_tool(name: str, args: dict[str, Any], meta: dict[str, Any]) -> dict[str
         return {"job_id": job_id, "status": "cancellation_requested"}
     if name == "jwt_analysis_retry":
         return _retry(project_id, _required_string(args, "job_id"), meta, name, store)
-    if name == "jwt_analysis_evidence_get":
+    if name == "jwt_analysis_evidence":
         reveal = args.get("include_sensitive", False)
         if not isinstance(reveal, bool):
             raise ValueError("include_sensitive must be a boolean")
@@ -110,10 +115,7 @@ def call_tool(name: str, args: dict[str, Any], meta: dict[str, Any]) -> dict[str
 def _create(args: dict[str, Any], meta: dict[str, Any], identity: dict[str, Any], store: Store) -> dict[str, Any]:
     tool = "jwt_analysis_create"
     settings = _settings(meta, tool)
-    source = _normalize_source(args, meta, identity, settings)
-    profile = args.get("profile", "full")
-    if profile not in ("full", "passive"):
-        raise ValueError("profile must be full or passive")
+    source = inputs.normalize_source(args, meta, host_call)
     selected = args.get("wordlists", settings.get("wordlists", DEFAULTS["wordlists"]))
     if not isinstance(selected, list) or any(item not in ("jwt-common", "custom") for item in selected):
         raise ValueError("wordlists contains an unsupported dictionary id")
@@ -123,68 +125,28 @@ def _create(args: dict[str, Any], meta: dict[str, Any], identity: dict[str, Any]
     permitted = set(settings.get("custom_wordlists", []))
     if any(path not in permitted for path in custom):
         raise PermissionError("custom wordlists must first be configured in JWT Analysis settings")
-    settings = {**settings, "wordlists": selected, "custom_wordlists": custom,
-                "rate_limit": _bounded(args.get("rate_limit", settings.get("rate_limit", 10)), 1, 60, "rate_limit")}
-    request, scheme = _request_value(args.get("request"), args.get("scheme"))
+    rate = _bounded(args.get("rate_limit", settings.get("rate_limit", 10)),
+                    MIN_RATE_LIMIT, MAX_RATE_LIMIT, "rate_limit")
+    settings = {**settings, "wordlists": selected, "custom_wordlists": custom, "rate_limit": rate}
+    request, scheme = inputs.request_value(args.get("request"), args.get("scheme"))
     canary = args.get("canary", "")
-    if not isinstance(canary, str) or len(canary) > 2048:
+    if not isinstance(canary, str) or len(canary) > MAX_CANARY_BYTES:
         raise ValueError("canary must be a string no longer than 2 KiB")
     if request:
         for item in source["items"]:
             item["request"] = jwt.replace_token(request, item["token"], item["token"])
             item["scheme"] = scheme
+    has_baseline = bool(request) or any(bool(item.get("request")) for item in source["items"])
+    profile = inputs.resolve_profile(args.get("profile"), has_baseline)
+    inputs.validate_items(source["items"])
     source.update({"profile": profile, "canary": canary, "request": request, "scheme": scheme})
-    _validate_items(source["items"])
     job_id = store.create_job(identity["projectId"], profile, source)
     action = lambda: engine.run_job(job_id, source, settings, store, lambda: store.cancelled(job_id))
-    RUNNER.submit(job_id, action, _bounded(settings.get("max_concurrent_jobs", 2), 1, 8, "max_concurrent_jobs"))
+    limit = _bounded(settings.get("max_concurrent_jobs", 2), MIN_CONCURRENCY, MAX_CONCURRENCY, "max_concurrent_jobs")
+    RUNNER.submit(job_id, action, limit)
     return {"job_id": job_id, "status": "queued", "project_id": identity["projectId"],
-            "token_fingerprints": [item["fingerprint"] for item in source["items"]],
+            "profile": profile, "token_fingerprints": [item["fingerprint"] for item in source["items"]],
             "workspace_tool_id": "jwt-analysis"}
-
-
-def _normalize_source(args: dict[str, Any], meta: dict[str, Any], identity: dict[str, Any],
-                      settings: dict[str, Any]) -> dict[str, Any]:
-    source = args.get("source")
-    if not isinstance(source, dict):
-        raise ValueError("source must be an object")
-    kind = source.get("kind")
-    items: list[dict[str, Any]] = []
-    if kind == "token":
-        token = source.get("token", "")
-        if not isinstance(token, str):
-            raise ValueError("source.token must be a string")
-        tokens = jwt.extract_tokens(token) or ([token.strip()] if token.strip() else [])
-        items.extend({"token": item, "source": "token"} for item in tokens)
-    elif kind == "batch":
-        values = source.get("items", [])
-        if not isinstance(values, list) or any(not isinstance(value, str) for value in values):
-            raise ValueError("source.items must be an array of strings")
-        if len(values) > MAX_BATCH_ITEMS:
-            raise ValueError("batch exceeds 100 tokens")
-        for value in values:
-            tokens = jwt.extract_tokens(value) or ([value.strip()] if value.strip() else [])
-            items.extend({"token": item, "source": "batch"} for item in tokens)
-    elif kind == "traffic_ref":
-        flow = host_call("host.net.proxy.traffic.get", {"flowId": source.get("flow_id")}, meta)
-        raw = flow["rawRequest"]
-        items.extend({"token": token, "request": raw, "scheme": flow["scheme"], "source": "traffic_ref"}
-                     for token in jwt.extract_tokens(raw))
-    elif kind in ("project_file", "request_file"):
-        file = host_call("host.fs.read", {"path": source.get("path")}, meta)
-        content = file["content"]
-        items.extend({"token": token, "source": kind} for token in jwt.extract_tokens(content))
-        if kind == "request_file":
-            request, scheme = _request_value(content, args.get("scheme"))
-            for item in items:
-                item["request"], item["scheme"] = jwt.replace_token(request, item["token"], item["token"]), scheme
-    else:
-        raise ValueError("source.kind is unsupported")
-    if not items:
-        raise ValueError("no JWT was found in the supplied source")
-    if len(items) > MAX_BATCH_ITEMS:
-        raise ValueError("source contains more than 100 JWTs")
-    return {"items": items}
 
 
 def _retry(project_id: str, old_job_id: str, meta: dict[str, Any], tool: str, store: Store) -> dict[str, Any]:
@@ -197,7 +159,8 @@ def _retry(project_id: str, old_job_id: str, meta: dict[str, Any], tool: str, st
     new_id = store.create_job(project_id, profile, source)
     store.event(new_id, "retry", "queued", "Explicit retry of failed job " + old_job_id)
     action = lambda: engine.run_job(new_id, source, settings, store, lambda: store.cancelled(new_id))
-    RUNNER.submit(new_id, action, _bounded(settings.get("max_concurrent_jobs", 2), 1, 8, "max_concurrent_jobs"))
+    limit = _bounded(settings.get("max_concurrent_jobs", 2), MIN_CONCURRENCY, MAX_CONCURRENCY, "max_concurrent_jobs")
+    RUNNER.submit(new_id, action, limit)
     return {"job_id": new_id, "retry_of": old_job_id, "status": "queued"}
 
 
@@ -223,37 +186,6 @@ def host_call(method: str, params: dict[str, Any], meta: dict[str, Any]) -> dict
     if "error" in value:
         raise PermissionError(value["error"].get("message", "Desktop Host rejected the request"))
     return value["result"]
-
-
-def _request_value(value: Any, scheme_value: str | None) -> tuple[str | None, str | None]:
-    if value is None:
-        _check_scheme(scheme_value)
-        return None, scheme_value
-    if isinstance(value, str):
-        _check_scheme(scheme_value)
-        return value, scheme_value
-    if isinstance(value, dict) and isinstance(value.get("raw"), str):
-        selected = value.get("scheme", scheme_value)
-        _check_scheme(selected)
-        return value["raw"], selected
-    raise ValueError("request must be a raw HTTP request string or {raw, scheme}")
-
-
-def _check_scheme(value: Any) -> None:
-    if value not in (None, "http", "https"):
-        raise ValueError("scheme must be http or https")
-
-
-def _validate_items(items: list[dict[str, Any]]) -> None:
-    unique = []
-    seen = set()
-    for item in items:
-        item["fingerprint"] = jwt.fingerprint(item["token"])
-        key = (item["fingerprint"], item.get("request"))
-        if key not in seen:
-            seen.add(key)
-            unique.append(item)
-    items[:] = unique
 
 
 def _required_string(args: dict[str, Any], key: str) -> str:

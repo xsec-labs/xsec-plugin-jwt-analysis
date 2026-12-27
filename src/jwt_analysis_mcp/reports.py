@@ -5,9 +5,11 @@ from typing import Any
 
 
 def report(job: dict[str, Any], format_name: str) -> dict[str, Any]:
-    counts: dict[str, int] = {}
-    for test in job["tests"]:
-        counts[test["status"]] = counts.get(test["status"], 0) + 1
+    counts = job.get("summary")
+    if not isinstance(counts, dict):
+        counts = {}
+        for test in job["tests"]:
+            counts[test["status"]] = counts.get(test["status"], 0) + 1
     if format_name == "json":
         return {"format": "json", "report": {**job, "summary": counts}}
     if format_name != "markdown":
