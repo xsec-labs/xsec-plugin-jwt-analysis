@@ -1,53 +1,127 @@
 {
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "com.xsec.jwt-analysis",
-  "version": "1.1.3",
+  "version": "1.1.4",
   "description": "Project-scoped JWT parsing, secret auditing, authorized N-day tests and evidence",
-  "author": { "name": "XSEC" },
+  "author": {
+    "name": "XSEC"
+  },
   "license": "GPL-3.0-only",
   "extensions": {
     "com.xsec.desktop": {
       "schemaVersion": 3,
       "displayName": "JWT 分析",
-      "displayNameI18n": { "en": "JWT Analysis", "zh-CN": "JWT 分析" },
+      "displayNameI18n": {
+        "en": "JWT Analysis",
+        "zh-CN": "JWT 分析"
+      },
       "publisher": "XSEC",
-      "icon": "bug",
-      "engines": { "xsec": ">=0.1.0", "pluginApi": "^2.0.0" },
-      "entrypoints": { "frontend": "./com.xsec.desktop/frontend/index.js" },
-      "activationEvents": ["onWorkspaceTool:jwt-analysis", "onSettingsPage:settings", "onAgentTool:jwt_analysis_create"],
+      "icon": "./assets/icon.png",
+      "engines": {
+        "xsec": ">=0.1.0",
+        "pluginApi": "^2.3.0"
+      },
+      "entrypoints": {
+        "frontend": "./com.xsec.desktop/frontend/index.js"
+      },
+      "activationEvents": [
+        "onWorkspaceTool:jwt-analysis",
+        "onSettingsPage:settings",
+        "onAgentTool:jwt_analysis_create"
+      ],
       "permissions": {
-        "workspace.project.read": { "reason": "Bind analysis jobs to the active project" },
-        "workspace.session.read": { "reason": "Read traffic references from the active authorized task" },
-        "proxy.traffic.read": { "reason": "Read captured proxy traffic flows referenced by JWT analysis" },
-        "filesystem.workspace.read": { "reason": "Read explicitly selected project files and configured dictionaries" },
-        "filesystem.workspace.write": { "reason": "Persist analysis workspace files when explicitly exported" },
-        "network.request": { "reason": "Send bounded JWT variants to a user-provided authorized baseline target" },
-        "process.spawn": { "reason": "Run the bundled JWT analysis MCP Sidecar" },
-        "pluginData.read": { "reason": "Read account-level JWT analysis settings" },
-        "pluginData.write": { "reason": "Save account-level JWT analysis settings" },
-        "mcp.servers.register": { "reason": "Register the JWT analysis MCP server" },
-        "native.execute": { "reason": "Run the Factory-built JWT analysis Sidecar" },
-        "workspace.tool.open": { "reason": "Open the project JWT analysis workspace after creating a job" }
+        "workspace.project.read": {
+          "reason": "Bind analysis jobs to the active project"
+        },
+        "workspace.session.read": {
+          "reason": "Read traffic references from the active authorized task"
+        },
+        "proxy.traffic.read": {
+          "reason": "Read captured proxy traffic flows referenced by JWT analysis"
+        },
+        "filesystem.workspace.read": {
+          "reason": "Read explicitly selected project files and configured dictionaries"
+        },
+        "filesystem.workspace.write": {
+          "reason": "Persist analysis workspace files when explicitly exported"
+        },
+        "network.request": {
+          "reason": "Send bounded JWT variants to a user-provided authorized baseline target"
+        },
+        "process.spawn": {
+          "reason": "Run the bundled JWT analysis MCP Sidecar"
+        },
+        "pluginData.read": {
+          "reason": "Read account-level JWT analysis settings"
+        },
+        "pluginData.write": {
+          "reason": "Save account-level JWT analysis settings"
+        },
+        "mcp.servers.register": {
+          "reason": "Register the JWT analysis MCP server"
+        },
+        "native.execute": {
+          "reason": "Run the Factory-built JWT analysis Sidecar"
+        },
+        "workspace.tool.open": {
+          "reason": "Open the project JWT analysis workspace after creating a job"
+        }
       },
       "frontendApi": {
         "version": 2,
         "module": "single-esm",
         "methods": {
-          "xsec.jwt-analysis.diagnostics": { "capability": "workspace.project.read", "binding": "context", "mcpServer": "jwt-analysis", "mcpTool": "jwt_analysis_diagnostics" },
-          "xsec.jwt-analysis.jobs.list": { "capability": "workspace.project.read", "binding": "context", "mcpServer": "jwt-analysis", "mcpTool": "jwt_analysis_list" },
-          "xsec.jwt-analysis.jobs.get": { "capability": "workspace.project.read", "binding": "context", "mcpServer": "jwt-analysis", "mcpTool": "jwt_analysis_get" },
-          "xsec.jwt-analysis.jobs.events": { "capability": "workspace.project.read", "binding": "context", "mcpServer": "jwt-analysis", "mcpTool": "jwt_analysis_events" },
-          "xsec.jwt-analysis.evidence.get": { "capability": "workspace.project.read", "binding": "context", "mcpServer": "jwt-analysis", "mcpTool": "jwt_analysis_evidence" },
-          "xsec.jwt-analysis.report": { "capability": "workspace.project.read", "binding": "context", "mcpServer": "jwt-analysis", "mcpTool": "jwt_analysis_report" },
-          "host.config.get": { "capability": "pluginData.read", "binding": "plugin" },
-          "host.config.set": { "capability": "pluginData.write", "binding": "plugin" }
+          "xsec.jwt-analysis.diagnostics": {
+            "capability": "workspace.project.read",
+            "binding": "context",
+            "mcpServer": "jwt-analysis",
+            "mcpTool": "jwt_analysis_diagnostics"
+          },
+          "xsec.jwt-analysis.jobs.list": {
+            "capability": "workspace.project.read",
+            "binding": "context",
+            "mcpServer": "jwt-analysis",
+            "mcpTool": "jwt_analysis_list"
+          },
+          "xsec.jwt-analysis.jobs.get": {
+            "capability": "workspace.project.read",
+            "binding": "context",
+            "mcpServer": "jwt-analysis",
+            "mcpTool": "jwt_analysis_get"
+          },
+          "xsec.jwt-analysis.jobs.events": {
+            "capability": "workspace.project.read",
+            "binding": "context",
+            "mcpServer": "jwt-analysis",
+            "mcpTool": "jwt_analysis_events"
+          },
+          "xsec.jwt-analysis.evidence.get": {
+            "capability": "workspace.project.read",
+            "binding": "context",
+            "mcpServer": "jwt-analysis",
+            "mcpTool": "jwt_analysis_evidence"
+          },
+          "xsec.jwt-analysis.report": {
+            "capability": "workspace.project.read",
+            "binding": "context",
+            "mcpServer": "jwt-analysis",
+            "mcpTool": "jwt_analysis_report"
+          },
+          "host.config.get": {
+            "capability": "pluginData.read",
+            "binding": "plugin"
+          },
+          "host.config.set": {
+            "capability": "pluginData.write",
+            "binding": "plugin"
+          }
         }
       },
       "contributes": {
         "workspaceTools": {
           "jwt-analysis": {
             "title": "JWT 分析",
-            "icon": "bug",
+            "icon": "./assets/icon.png",
             "scope": "project",
             "launchable": true,
             "policy": "entity-singleton",
@@ -56,23 +130,106 @@
             "preferredSideWidth": 760,
             "preferredBottomHeight": 540,
             "defaultDock": "side",
-            "surfaces": ["interactive-dock", "batch-observe"]
+            "surfaces": [
+              "interactive-dock",
+              "batch-observe"
+            ]
           }
         },
         "settingsPages": {
-          "settings": { "title": "JWT 分析", "group": "plugins", "page": "settings", "icon": "settings", "order": 120 }
+          "settings": {
+            "title": "JWT 分析",
+            "group": "plugins",
+            "page": "settings",
+            "icon": "./assets/icon.png",
+            "order": 120
+          }
         },
         "agentTools": {
-          "diagnostics": { "mcpServer": "jwt-analysis", "mcpTool": "jwt_analysis_diagnostics", "workspaceToolId": "jwt-analysis", "permission": "workspace.project.read", "roles": ["parent", "sub"] },
-          "create": { "mcpServer": "jwt-analysis", "mcpTool": "jwt_analysis_create", "workspaceToolId": "jwt-analysis", "permission": "network.request" },
-          "list": { "mcpServer": "jwt-analysis", "mcpTool": "jwt_analysis_list", "workspaceToolId": "jwt-analysis", "permission": "workspace.project.read", "roles": ["parent", "sub"] },
-          "get": { "mcpServer": "jwt-analysis", "mcpTool": "jwt_analysis_get", "workspaceToolId": "jwt-analysis", "permission": "workspace.project.read", "roles": ["parent", "sub"] },
-          "events": { "mcpServer": "jwt-analysis", "mcpTool": "jwt_analysis_events", "workspaceToolId": "jwt-analysis", "permission": "workspace.project.read", "roles": ["parent", "sub"] },
-          "cancel": { "mcpServer": "jwt-analysis", "mcpTool": "jwt_analysis_cancel", "workspaceToolId": "jwt-analysis", "permission": "workspace.project.read" },
-          "retry": { "mcpServer": "jwt-analysis", "mcpTool": "jwt_analysis_retry", "workspaceToolId": "jwt-analysis", "permission": "network.request" },
-          "evidence": { "mcpServer": "jwt-analysis", "mcpTool": "jwt_analysis_evidence", "workspaceToolId": "jwt-analysis", "permission": "workspace.project.read", "roles": ["parent", "sub"] },
-          "report": { "mcpServer": "jwt-analysis", "mcpTool": "jwt_analysis_report", "workspaceToolId": "jwt-analysis", "permission": "workspace.project.read", "roles": ["parent", "sub"] },
-          "delete": { "mcpServer": "jwt-analysis", "mcpTool": "jwt_analysis_delete", "workspaceToolId": "jwt-analysis", "permission": "pluginData.write" }
+          "diagnostics": {
+            "mcpServer": "jwt-analysis",
+            "mcpTool": "jwt_analysis_diagnostics",
+            "workspaceToolId": "jwt-analysis",
+            "permission": "workspace.project.read",
+            "roles": [
+              "parent",
+              "sub"
+            ]
+          },
+          "create": {
+            "mcpServer": "jwt-analysis",
+            "mcpTool": "jwt_analysis_create",
+            "workspaceToolId": "jwt-analysis",
+            "permission": "network.request"
+          },
+          "list": {
+            "mcpServer": "jwt-analysis",
+            "mcpTool": "jwt_analysis_list",
+            "workspaceToolId": "jwt-analysis",
+            "permission": "workspace.project.read",
+            "roles": [
+              "parent",
+              "sub"
+            ]
+          },
+          "get": {
+            "mcpServer": "jwt-analysis",
+            "mcpTool": "jwt_analysis_get",
+            "workspaceToolId": "jwt-analysis",
+            "permission": "workspace.project.read",
+            "roles": [
+              "parent",
+              "sub"
+            ]
+          },
+          "events": {
+            "mcpServer": "jwt-analysis",
+            "mcpTool": "jwt_analysis_events",
+            "workspaceToolId": "jwt-analysis",
+            "permission": "workspace.project.read",
+            "roles": [
+              "parent",
+              "sub"
+            ]
+          },
+          "cancel": {
+            "mcpServer": "jwt-analysis",
+            "mcpTool": "jwt_analysis_cancel",
+            "workspaceToolId": "jwt-analysis",
+            "permission": "workspace.project.read"
+          },
+          "retry": {
+            "mcpServer": "jwt-analysis",
+            "mcpTool": "jwt_analysis_retry",
+            "workspaceToolId": "jwt-analysis",
+            "permission": "network.request"
+          },
+          "evidence": {
+            "mcpServer": "jwt-analysis",
+            "mcpTool": "jwt_analysis_evidence",
+            "workspaceToolId": "jwt-analysis",
+            "permission": "workspace.project.read",
+            "roles": [
+              "parent",
+              "sub"
+            ]
+          },
+          "report": {
+            "mcpServer": "jwt-analysis",
+            "mcpTool": "jwt_analysis_report",
+            "workspaceToolId": "jwt-analysis",
+            "permission": "workspace.project.read",
+            "roles": [
+              "parent",
+              "sub"
+            ]
+          },
+          "delete": {
+            "mcpServer": "jwt-analysis",
+            "mcpTool": "jwt_analysis_delete",
+            "workspaceToolId": "jwt-analysis",
+            "permission": "pluginData.write"
+          }
         }
       }
     }
