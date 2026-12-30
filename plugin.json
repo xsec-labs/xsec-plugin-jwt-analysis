@@ -1,7 +1,7 @@
 {
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "com.xsec.jwt-analysis",
-  "version": "1.1.4",
+  "version": "1.1.5",
   "description": "Project-scoped JWT parsing, secret auditing, authorized N-day tests and evidence",
   "author": {
     "name": "XSEC"
@@ -16,7 +16,7 @@
         "zh-CN": "JWT 分析"
       },
       "publisher": "XSEC",
-      "icon": "./assets/icon.png",
+      "icon": "shield",
       "engines": {
         "xsec": ">=0.1.0",
         "pluginApi": "^2.3.0"
@@ -121,7 +121,7 @@
         "workspaceTools": {
           "jwt-analysis": {
             "title": "JWT 分析",
-            "icon": "./assets/icon.png",
+            "icon": "shield",
             "scope": "project",
             "launchable": true,
             "policy": "entity-singleton",
@@ -141,7 +141,7 @@
             "title": "JWT 分析",
             "group": "plugins",
             "page": "settings",
-            "icon": "./assets/icon.png",
+            "icon": "shield",
             "order": 120
           }
         },
