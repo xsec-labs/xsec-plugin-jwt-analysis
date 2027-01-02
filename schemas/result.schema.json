@@ -38,7 +38,7 @@
           "test_id": { "type": "string" },
           "category": { "enum": ["static", "claims", "secret", "nday", "active"] },
           "cve": { "type": ["string", "null"] },
-          "status": { "enum": ["vulnerable", "candidate", "not_vulnerable", "info", "not_applicable", "not_run", "blocked", "error"] },
+          "status": { "enum": ["vulnerable", "candidate", "not_vulnerable", "info", "not_applicable", "pending", "not_run", "blocked", "error"] },
           "severity": { "enum": ["critical", "high", "medium", "low", "informational"] },
           "confidence": { "enum": ["confirmed", "high", "medium", "low"] },
           "details": {

@@ -6,7 +6,7 @@ from typing import Any
 MAX_LIST_LIMIT = 200
 TEST_STATUS_ENUM = [
     "vulnerable", "candidate", "not_vulnerable", "info",
-    "not_applicable", "not_run", "blocked", "error",
+    "not_applicable", "pending", "not_run", "blocked", "error",
 ]
 
 

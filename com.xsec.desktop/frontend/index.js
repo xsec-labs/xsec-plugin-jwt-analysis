@@ -7,6 +7,7 @@ const TEST_STATUS = {
   not_vulnerable: { label: "未发现", tone: "success" },
   info: { label: "信息", tone: "info" },
   not_applicable: { label: "不适用", tone: "neutral" },
+  pending: { label: "待执行", tone: "info" },
   not_run: { label: "未运行", tone: "neutral" },
   blocked: { label: "已阻断", tone: "warning" },
   error: { label: "错误", tone: "danger" },
@@ -26,7 +27,7 @@ const SEVERITY = {
   informational: { label: "信息", tone: "neutral" },
 };
 const SEVERITY_ORDER = ["critical", "high", "medium", "low", "informational"];
-const SUMMARY_STATUSES = ["vulnerable", "candidate", "not_vulnerable", "info", "not_run", "blocked", "error"];
+const SUMMARY_STATUSES = ["vulnerable", "candidate", "not_vulnerable", "info", "pending", "not_run", "blocked", "error"];
 const PROFILE = { full: "完整测试", passive: "被动分析" };
 const CONFIDENCE = { confirmed: "已确认", high: "高", medium: "中", low: "低" };
 const POLL_INTERVAL_MS = 2500;

@@ -10,8 +10,9 @@ import time
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 from typing import Any
+from unittest import mock
 
-from jwt_analysis_mcp import jwt, probe, reports, server
+from jwt_analysis_mcp import http_request, jwt, probe, reports, server
 from jwt_analysis_mcp.engine import run_job
 from jwt_analysis_mcp.store import Store
 from jwt_analysis_mcp.tool_schemas import TOOLS
@@ -111,7 +112,8 @@ def check_precondition_semantics(temp: Path) -> None:
 
     blocked_id = store.create_job("proj-1", "full", {"items": []})
     probe._add_blocked(blocked_id, parsed, store, "baseline returned an error status",
-                       {"profile": "full", "secret_verified": False, "has_public_key": False})
+                       {"profile": "full", "secret_verified": False, "has_public_key": False,
+                        "has_baseline": True})
     blocked = _by_id(store.job("proj-1", blocked_id))
     assert blocked["rs-hs-confusion"]["status"] == "not_applicable"
     assert blocked["rs-hs-confusion"]["details"]["reason_code"] == "algorithm_mismatch"
@@ -121,6 +123,87 @@ def check_precondition_semantics(temp: Path) -> None:
     assert blocked["claim-fuzz"]["details"]["reason_code"] == "key_not_verified"
     assert blocked["alg-none"]["status"] == "blocked"
     assert blocked["alg-none"]["details"]["reason_code"] == "baseline_failed"
+
+
+class _WeakKeyTarget(BaseHTTPRequestHandler):
+    """Accepts every token signed with the weak key, whatever it claims, including an expired one."""
+
+    on_request: Any = None
+
+    def do_GET(self) -> None:
+        self.on_request()
+        signed = self.headers.get("Authorization", "").removeprefix("Bearer ")
+        head, _, signature = signed.rpartition(".")
+        expected = _b64(hmac.new(b"secret", head.encode(), hashlib.sha256).digest())
+        accepted = bool(head) and hmac.compare_digest(signature, expected)
+        body = b"canary=xsec-check" if accepted else b"unauthorized"
+        self.send_response(200 if accepted else 401)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def log_message(self, *_args: object) -> None:
+        return
+
+
+def check_active_job_states(temp: Path) -> None:
+    store = Store(str(temp / "active-data"))
+    token = _hs_token(b"secret")
+    host = HTTPServer(("127.0.0.1", 0), _WeakKeyTarget)
+    thread = threading.Thread(target=host.serve_forever, daemon=True)
+    thread.start()
+    raw = (f"GET /me HTTP/1.1\r\nHost: 127.0.0.1:{host.server_port}\r\n"
+           f"Authorization: Bearer {token}\r\n\r\n")
+    source = {"items": [{"token": token}], "profile": "full", "request": raw, "scheme": "http",
+              "canary": "canary=xsec-check"}
+    settings = {"wordlists": ["jwt-common"], "rate_limit": 60}
+    seen: list[dict[str, dict[str, Any]]] = []
+
+    def run(cancel_after: int | None = None) -> dict[str, Any]:
+        seen.clear()
+        job_id = store.create_job("proj-1", "full", source)
+        _WeakKeyTarget.on_request = lambda _self: seen.append(_by_id(store.job("proj-1", job_id)))
+        cancelled = lambda: cancel_after is not None and len(seen) >= cancel_after
+        run_job(job_id, source, settings, store, cancelled)
+        return store.job("proj-1", job_id)
+
+    try:
+        # No pause between requests: the limiter's minimum rate would take over a minute.
+        with mock.patch.object(http_request, "RATE_PERIOD_SECONDS", 0):
+            done = run()
+            while_running = seen[0]
+            stopped = run(cancel_after=3)
+    finally:
+        host.shutdown()
+        host.server_close()
+        thread.join(timeout=3)
+
+    for name in ("alg-none", "claim-fuzz", "header-kid", "header-jwk"):
+        assert while_running[name]["status"] == "pending", (name, while_running[name])
+    assert while_running["jwks-injection"]["status"] == "not_run"
+
+    assert done["status"] == "completed" and "pending" not in done["summary"], done["summary"]
+    tests = _by_id(done)
+    claim_variants = [name for name in tests
+                      if name in ("claim-fuzz", "claim-error", "common-claims") or name.startswith("common-claim:")]
+    assert len(claim_variants) == 63
+    for name in claim_variants:
+        item = tests[name]
+        assert (item["status"], item["severity"]) == ("info", "informational"), (name, item)
+        assert item["details"]["reason_code"] == "covered_by_weak_secret", (name, item)
+        assert item["details"]["related_test"] == "weak-secret" and item["evidence_id"], (name, item)
+    # Accepting an expired or not-yet-valid token is a flaw besides the weak key.
+    confirmed = {name for name, item in tests.items() if item["status"] == "vulnerable"}
+    assert confirmed == {"weak-secret", "time-expired", "time-future-nbf"}, confirmed
+
+    assert stopped["status"] == "cancelled" and "pending" not in stopped["summary"], stopped["summary"]
+    assert _by_id(stopped)["header-kid"]["details"]["reason_code"] == "job_cancelled"
+
+    interrupted = store.create_job("proj-1", "full", source)
+    probe.result(store, interrupted, jwt.parse(token), "header-kid", "nday", None, "pending", {})
+    store.recover_interrupted()
+    left = _by_id(store.job("proj-1", interrupted))["header-kid"]
+    assert (left["status"], left["details"]["reason_code"]) == ("not_run", "job_failed"), left
 
 
 def check_summary_and_filtering(temp: Path) -> None:
@@ -209,5 +292,6 @@ def _expect_value_error(fn: Any, expected_substring: str) -> None:
 
 def run_checks(temp: Path) -> None:
     check_precondition_semantics(temp)
+    check_active_job_states(temp)
     check_summary_and_filtering(temp)
     check_create_validation_and_tool_names(temp)

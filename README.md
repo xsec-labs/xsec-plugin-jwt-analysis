@@ -10,7 +10,7 @@ The Agent can create a job from a token, batch, authorized traffic reference, re
 
 The adapter uses jwt_tool 2.3.0 helpers for HMAC verification, `alg=none`, null-signature, empty-key, and ECDSA Psychic Signature variants. It includes signed claim/error/time tests, common payload-claim variants, `kid` and inline `jwk` header variants, and optional RS/HS confusion with a configured public key. `jku`/`x5u` fetches and external JWKS listeners stay `not_run`; token-controlled URLs are never fetched. The upstream `-M pb` and `-M at` CLI modes are not run directly because they include external listener probes, command-injection payloads, requests outside this plugin's limiter, and automatic `~/.jwt_tool` configuration writes.
 
-Candidate status requires a response difference. A result becomes `vulnerable` only when the supplied canary is present in both the baseline and a successful variant response, or when jwt_tool validates a signing key against the JWT. A candidate alone is not a confirmed finding.
+Candidate status requires a response difference. A result becomes `vulnerable` only when the supplied canary is present in both the baseline and a successful variant response, or when jwt_tool validates a signing key against the JWT. A candidate alone is not a confirmed finding. Accepted claim variants signed with a cracked key are reported as `info` evidence of `weak-secret`, not as separate findings.
 
 ## MCP tools
 

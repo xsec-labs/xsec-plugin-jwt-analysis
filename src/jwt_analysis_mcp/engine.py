@@ -45,6 +45,7 @@ def run_job(job_id: str, source: dict[str, Any], settings: dict[str, Any], store
             "profile": source["profile"],
             "secret_verified": secret is not None,
             "has_public_key": bool(settings.get("public_key")),
+            "has_baseline": bool(item.get("request") or source.get("request")),
         })
         if source["profile"] == "full":
             run_active(job_id, item, parsed, secret, settings, source, store, cancelled)

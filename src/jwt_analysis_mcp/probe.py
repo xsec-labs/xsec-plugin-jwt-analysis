@@ -11,7 +11,7 @@ from typing import Any, Callable
 from . import jwt
 from .http_request import RawHttp, RequestLimiter
 from .jwt_tool_adapter import common_claims, safe_exploits
-from .results import UPSTREAM_VERSION, evaluate_precondition, nday_catalog, result
+from .results import KEY_DEPENDENT_TESTS, UPSTREAM_VERSION, evaluate_precondition, nday_catalog, result
 from .store import Store
 
 
@@ -24,6 +24,7 @@ def run_active(job_id: str, item: dict[str, Any], parsed: dict[str, Any], secret
         "has_public_key": bool(settings.get("public_key")),
     }
     raw = item.get("request") or source.get("request")
+    context["has_baseline"] = bool(raw)
     if not raw:
         _add_not_run(job_id, parsed, store, context)
         return
@@ -73,6 +74,16 @@ def _test_variant(job_id: str, item: dict[str, Any], parsed: dict[str, Any], raw
         evidence_id = _save_evidence(job_id, test_id, token, request, response, store, baseline)
         details = {"reason": reason, "baseline_status": baseline["status"],
                    "variant_status": response["status"]}
+        if status == "vulnerable" and _is_claim_variant(test_id):
+            # The target trusts a token signed with the cracked key, whatever it claims.
+            # That is the weak-secret finding again, not a flaw of its own.
+            status = "info"
+            details.update({
+                "reason_code": "covered_by_weak_secret",
+                "reason": reason + "; accepted because it is signed with the cracked key (see weak-secret)",
+                "related_test": "weak-secret",
+                "response_changed": response["body_sha256"] != baseline["body_sha256"],
+            })
         result(store, job_id, parsed, test_id, "active", cve, status, details, evidence_id)
     except InterruptedError:
         return
@@ -118,6 +129,11 @@ def _signed_claim_variants(header: dict[str, Any], payload: dict[str, Any], secr
                      _sign_hmac(header, {**payload, name: "jwt-analysis"}, secret),
                      "jwt_tool common payload claim " + name) for name in common_claims())
     return variants
+
+
+def _is_claim_variant(test_id: str) -> bool:
+    """Whether a re-signed variant only changes claims. The time-* variants check expiry handling."""
+    return test_id in KEY_DEPENDENT_TESTS or test_id.startswith("common-claim:")
 
 
 def _header_variants(parsed: dict[str, Any]) -> list[tuple[str, str | None, str, str]]:
@@ -180,7 +196,7 @@ def _add_blocked(job_id: str, parsed: dict[str, Any], store: Store, reason: str,
     for entry in nday_catalog(parsed["header"]):
         test_id, cve, _, _ = entry
         status, reason_code, pre_reason = evaluate_precondition(entry, context)
-        if reason_code != "missing_http_baseline":
+        if status != "pending":
             result(store, job_id, parsed, test_id, "active", cve, status, {
                 "reason_code": reason_code, "reason": pre_reason,
             })
