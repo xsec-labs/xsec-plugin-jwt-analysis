@@ -50,12 +50,13 @@ Active analysis with an explicit baseline request and response canary:
 
 `jwt_analysis_get` returns top-level `summary` (counts by status across all tests) and `error` (non-null when `status` is `"error"`). Test statuses:
 
-- `vulnerable`: the supplied `canary` substring appeared in both the baseline and a `< 400` variant response, or a signing key was verified against the JWT signature.
+- `vulnerable`: the supplied `canary` substring appeared in both the baseline and a `< 400` variant response, or a signing key was verified against the JWT signature. Claim variants re-signed with that key are the exception, see `info`.
 - `candidate`: an active variant response differed from the baseline (`< 400`) without a confirming `canary`.
 - `not_vulnerable`: the tested dictionary did not match or the server rejected the tested variant.
-- `info`: static parsing or claim metadata observation (for example `structure` and `timestamps`), not a vulnerability finding.
+- `info`: static parsing or claim metadata observation (for example `structure` and `timestamps`), not a vulnerability finding. An accepted claim variant signed with the cracked key (`claim-fuzz`, `claim-error`, `common-claims`, `common-claim:*`) is also `info` with `details.reason_code: "covered_by_weak_secret"`: report it as evidence of `weak-secret`, not as a separate finding. `details.response_changed` says whether the added claims changed the response body.
+- `pending`: a `full` job has not run this test yet. No test stays `pending` after the job ends.
 - `not_applicable`: the token algorithm or claim shape does not meet the test's applicability conditions (`details.reason_code: "algorithm_mismatch"` or `"missing_time_claims"`). Algorithm applicability always takes precedence over missing baselines.
-- `not_run`: an applicable test's prerequisite is missing (`details.reason_code`: `jwks_listener_disabled`, `key_not_verified`, `missing_public_key`, `missing_http_baseline`, or `request_limit_reached`).
+- `not_run`: an applicable test's prerequisite is missing (`details.reason_code`: `jwks_listener_disabled`, `key_not_verified`, `missing_public_key`, `missing_http_baseline`, `request_limit_reached`, `job_cancelled`, or `job_failed`).
 - `blocked`: a baseline failure prevented dependent active tests (`details.reason_code: "baseline_failed"`).
 - `error`: a concrete parsing, dictionary, network, or Sidecar failure occurred.
 

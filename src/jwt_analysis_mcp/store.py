@@ -103,6 +103,10 @@ class Store:
                 "WHERE job_id=?",
                 (status, now, status, now, job_id),
             )
+            if status == "cancelled":
+                _drop_pending(db, job_id, "job_cancelled", "the job was cancelled before this test ran")
+            elif status == "error":
+                _drop_pending(db, job_id, "job_failed", "the job failed before this test ran")
         if stage:
             self.event(job_id, stage, status, stage.replace("_", " "))
 
@@ -172,6 +176,8 @@ class Store:
             rows = db.execute("SELECT job_id FROM jobs WHERE status IN ('queued','running')").fetchall()
             now = _now()
             db.execute("UPDATE jobs SET status='error',finished_at=? WHERE status IN ('queued','running')", (now,))
+            for row in rows:
+                _drop_pending(db, row["job_id"], "job_failed", "the Sidecar stopped before this test ran")
         for row in rows:
             self.event(row["job_id"], "error", "error", "Sidecar stopped before completion; explicit retry is required")
 
@@ -243,6 +249,15 @@ class Store:
         if not reveal and redaction != "none":
             evidence = _redact(evidence, redaction)
         return {"evidence_id": evidence_id, "job_id": row["job_id"], "test_id": row["test_id"], "evidence": evidence}
+
+
+def _drop_pending(db: sqlite3.Connection, job_id: str, reason_code: str, reason: str) -> None:
+    """A job that ended early runs no more tests, so none of them may stay pending."""
+    db.execute(
+        "UPDATE test_results SET status='not_run', "
+        "details_json=json_set(details_json,'$.reason_code',?,'$.reason',?) "
+        "WHERE job_id=? AND status='pending'", (reason_code, reason, job_id),
+    )
 
 
 def _job_error(db: sqlite3.Connection, row: sqlite3.Row) -> str | None:

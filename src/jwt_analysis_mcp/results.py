@@ -10,7 +10,7 @@ HMAC_ALGORITHMS = frozenset({"HS256", "HS384", "HS512"})
 RSA_PREFIXES = ("RS", "PS")
 VALID_TEST_STATUSES = frozenset({
     "vulnerable", "candidate", "not_vulnerable", "info",
-    "not_applicable", "not_run", "blocked", "error",
+    "not_applicable", "pending", "not_run", "blocked", "error",
 })
 KEY_DEPENDENT_TESTS = frozenset({"claim-fuzz", "claim-error", "common-claims"})
 
@@ -47,7 +47,8 @@ def evaluate_precondition(entry: tuple[str, str | None, bool, str],
     """Return (status, reason_code, reason) with fixed precedence.
 
     Precedence: algorithm_mismatch -> jwks_listener_disabled -> key_not_verified
-    -> missing_public_key -> missing_http_baseline.
+    -> missing_public_key -> missing_http_baseline. A test with every prerequisite is
+    pending: the active probe has not reached it yet.
     """
     test_id, _, applicable, mismatch_reason = entry
     if not applicable:
@@ -62,7 +63,9 @@ def evaluate_precondition(entry: tuple[str, str | None, bool, str],
     if context["profile"] == "passive":
         return ("not_run", "missing_http_baseline",
                 "passive profile does not send active HTTP probes")
-    return ("not_run", "missing_http_baseline", "no explicit HTTP baseline request was supplied")
+    if not context["has_baseline"]:
+        return ("not_run", "missing_http_baseline", "no explicit HTTP baseline request was supplied")
+    return ("pending", "awaiting_probe", "the active probe has not run this test yet")
 
 
 def result(store: Store, job_id: str, parsed: dict[str, Any], test_id: str, category: str,
